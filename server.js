@@ -3703,8 +3703,15 @@ setInterval(() => {
 
 // ── SPA ROUTING ─────────────────────────────────────────────────────────────
 // /app → Oracle app (app.html)
+// The Vessel now lives at /app, built with a /app/ base and published under
+// public/app. The previous monolith is kept at /legacy-app so nothing that
+// links to it breaks and so it stays available as a fallback.
+app.get('/legacy-app', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'legacy-app.html'));
+});
+
 app.get('/app', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'app.html'));
+  res.sendFile(path.join(__dirname, 'public', 'app', 'index.html'));
 });
 // /the-thinking → premise page (the-thinking.html), served explicitly so the
 // catch-all below does not return index.html for this path.

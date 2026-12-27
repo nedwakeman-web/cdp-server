@@ -1,2 +1,2 @@
-/app    /app.html    200
-/app/*  /app.html    200
+/api/*  https://cdp-server-production-5549.up.railway.app/api/:splat  200
+/legacy-app  /legacy-app.html  200
