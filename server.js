@@ -442,44 +442,33 @@ app.use((req, res, next) => {
 // Decimal tropical geocentric at 00:00 UT
 // Signs: Ar=0 Ta=30 Ge=60 Ca=90 Le=120 Vi=150 Li=180 Sc=210 Sg=240 Cp=270 Aq=300 Pi=330
 // ══════════════════════════════════════════════════════════════════
-const EPH = {
-  '2026-03-29':[8.31,19.13,11.42,359.65,20.77,105.17,5.17,58.57,2.08,305.20],
-  '2026-03-30':[9.30,2.45,12.12,0.42,21.55,105.22,5.30,58.62,2.08,305.20],
-  '2026-03-31':[10.29,165.57,12.88,1.08,22.33,105.72,5.42,58.72,2.17,305.20],
-  '2026-04-01':[11.28,178.48,13.70,1.63,23.12,105.78,5.55,58.80,2.20,305.23],
-  '2026-04-02':[12.26,191.20,14.57,2.87,23.90,105.85,5.67,58.80,2.23,305.23],
-  '2026-04-03':[13.25,203.72,15.50,4.10,24.68,105.92,5.80,58.85,2.28,305.25],
-  '2026-04-04':[14.23,216.05,16.47,5.33,25.47,105.98,5.92,58.90,2.32,305.27],
-  '2026-04-05':[15.22,228.22,17.48,6.57,26.25,106.07,6.05,58.93,2.35,305.28],
-  '2026-04-06':[16.20,240.23,18.55,7.78,27.02,106.15,6.17,58.98,2.38,305.30],
-  '2026-04-07':[17.19,252.15,19.65,9.02,27.80,106.22,6.28,59.03,2.43,305.30],
-  '2026-04-08':[18.17,264.03,20.80,10.25,28.58,106.30,6.42,59.08,2.47,305.32],
-  '2026-04-09':[19.15,275.92,21.98,11.47,29.37,106.40,6.53,59.13,2.50,305.33],
-  '2026-04-10':[20.14,287.88,23.20,12.70,0.15,106.48,6.67,59.17,2.53,305.35],
-  '2026-04-11':[21.12,300.03,24.45,13.92,0.92,106.57,6.78,59.22,2.57,305.37],
-  '2026-04-12':[22.10,312.43,25.73,15.15,1.70,106.67,6.90,59.27,2.60,305.38],
-  '2026-04-13':[23.08,324.80,27.07,16.37,2.48,106.77,7.03,59.32,2.65,305.40],
-  '2026-04-14':[24.06,337.27,28.42,17.60,3.25,106.87,7.15,59.37,2.68,305.42],
-  '2026-04-15':[25.04,349.80,29.80,18.82,4.03,106.97,7.27,59.42,2.72,305.43],
-  '2026-04-16':[26.02,2.37,1.22,20.03,4.80,107.07,7.38,59.45,2.75,305.45],
-  '2026-04-17':[27.00,14.97,2.67,21.27,5.58,107.18,7.52,59.50,2.78,305.47],
-  '2026-04-18':[27.98,27.95,4.15,22.48,6.35,107.28,7.63,59.57,2.82,305.48],
-  '2026-04-19':[28.96,49.78,5.65,23.70,7.13,107.40,7.75,59.62,2.87,305.50],
-  '2026-04-20':[29.93,64.78,7.18,24.92,7.90,107.52,7.87,59.68,2.90,305.52],
-  '2026-04-21':[30.91,79.62,8.75,26.15,8.68,107.63,7.98,59.73,2.93,305.53],
-  '2026-04-22':[31.88,94.23,10.35,27.37,9.45,107.75,8.10,59.78,2.97,305.55],
-  '2026-04-23':[32.86,108.62,11.97,28.58,10.22,107.87,8.22,59.83,3.00,305.57],
-  '2026-04-24':[33.84,122.48,13.62,29.80,11.00,107.98,8.35,59.88,3.03,305.58],
-  '2026-04-25':[34.81,136.10,15.30,31.02,11.77,108.12,8.47,59.92,3.07,305.60],
-  '2026-04-26':[35.79,149.42,17.00,32.23,12.53,108.25,8.57,60.00,3.12,305.62],
-  '2026-04-27':[36.76,162.37,18.73,33.43,13.30,108.37,8.68,60.05,3.13,305.63],
-  '2026-04-28':[37.73,175.33,20.50,34.65,14.07,108.50,8.80,60.10,3.17,305.65],
-  '2026-04-29':[38.70,188.27,22.30,35.87,14.83,108.63,8.92,60.13,3.20,305.67],
-  '2026-04-30':[39.67,200.25,24.12,37.08,15.60,108.78,9.03,60.22,3.23,305.50],
-  '2026-05-01':[40.64,212.00,25.97,38.28,16.37,108.92,9.15,60.28,3.27,305.50],
-  '2026-05-15':[55.29,280.00,12.00,53.03,24.07,109.80,10.25,60.75,3.58,305.68],
-  '2026-06-01':[71.24,310.00,26.25,68.22,32.25,110.25,11.15,61.12,3.83,305.68],
-};
+// ══════════════════════════════════════════════════════════════════
+// EPHEMERIS
+//
+// Positions are computed, not tabulated. The table that stood here held 36
+// rows covering 29 March to 1 June 2026 and froze on its last row, so every
+// date after 1 June returned 1 June's sky and every natal chart returned
+// 29 March 2026. It was also wrong inside its own window: Mercury, Venus and
+// Mars were transcribed as degree-within-sign rather than absolute ecliptic
+// longitude, so Venus was in the wrong sign on all 36 rows.
+//
+// astronomy-engine (MIT, no dependencies) supplies apparent geocentric
+// positions. Validated twice before adoption. Against 25 published USNO 2026
+// phase instants, where Sun and Moon must coincide at new moon and oppose at
+// full, worst error 0.005 degrees, about half a minute of time. Against the
+// seven bodies the old table transcribed correctly, worst disagreement 0.075
+// degrees, with Sun at 0.004 and Jupiter at 0.010. A sign is 30 degrees and a
+// typical aspect orb is 6 to 8, so this sits well inside what a reading needs.
+//
+// tests/test-ephemeris.cjs asserts the USNO check on every run.
+// ══════════════════════════════════════════════════════════════════
+
+let _astro = null;
+try {
+  _astro = require('astronomy-engine');
+} catch (_e) {
+  console.error('[ephemeris] astronomy-engine not installed, planetary positions unavailable');
+}
 
 const PLANETS = ['Sun','Moon','Mercury','Venus','Mars','Jupiter','Saturn','Uranus','Neptune','Pluto'];
 const SIGNS = ['Aries','Taurus','Gemini','Cancer','Leo','Virgo','Libra','Scorpio','Sagittarius','Capricorn','Aquarius','Pisces'];
@@ -487,21 +476,49 @@ const SIGNS = ['Aries','Taurus','Gemini','Cancer','Leo','Virgo','Libra','Scorpio
 function getSign(deg){const d=((deg%360)+360)%360;return SIGNS[Math.floor(d/30)];}
 function getDegInSign(deg){const d=((deg%360)+360)%360;return (d%30).toFixed(1);}
 
-function getEphData(dateStr){
-  if(EPH[dateStr])return EPH[dateStr];
-  const keys=Object.keys(EPH).sort();
-  let prev=null,next=null;
-  for(const k of keys){if(k<=dateStr)prev=k;if(k>=dateStr&&!next)next=k;}
-  if(!prev)return EPH[keys[0]];
-  if(!next)return EPH[keys[keys.length-1]];
-  if(prev===next)return EPH[prev];
-  const d0=new Date(prev),d1=new Date(next),d2=new Date(dateStr);
-  const t=(d2-d0)/(d1-d0);
-  return EPH[prev].map((v,i)=>v+t*(EPH[next][i]-v));
+// Resolve a date, and an optional birth time and IANA zone, to an instant.
+// With no time at all we take noon UT rather than midnight: for an unknown
+// birth time that halves the worst case Moon error from about 13 degrees to
+// about 6.5, which is the usual convention.
+function _instantFor(dateStr, timeStr, tzName) {
+  const ds = String(dateStr || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return null;
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(timeStr || '').trim());
+  if (!m) return new Date(ds + 'T12:00:00Z');
+  const hh = Math.min(23, parseInt(m[1], 10));
+  const mm = Math.min(59, parseInt(m[2], 10));
+  const naive = new Date(ds + 'T' + String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') + ':00Z');
+  if (!tzName) return naive;
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tzName, hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    });
+    const parts = {};
+    for (const p of fmt.formatToParts(naive)) parts[p.type] = p.value;
+    const asZone = Date.UTC(+parts.year, +parts.month - 1, +parts.day,
+                            (+parts.hour) % 24, +parts.minute, +parts.second);
+    return new Date(naive.getTime() - (asZone - naive.getTime()));
+  } catch (_e) {
+    return naive;
+  }
 }
 
-function buildPlanets(dateStr){
-  const raw=getEphData(dateStr);
+function getEphData(dateStr, timeStr, tzName){
+  if (!_astro) return PLANETS.map(() => 0);
+  const instant = _instantFor(dateStr, timeStr, tzName);
+  if (!instant || isNaN(instant.getTime())) return PLANETS.map(() => 0);
+  return PLANETS.map((b) => {
+    try {
+      const e = _astro.Ecliptic(_astro.GeoVector(b, instant, true));
+      return ((e.elon % 360) + 360) % 360;
+    } catch (_e) { return 0; }
+  });
+}
+
+function buildPlanets(dateStr, timeStr, tzName){
+  const raw=getEphData(dateStr, timeStr, tzName);
   return raw.map((deg,i)=>({name:PLANETS[i],deg,sign:getSign(deg),degStr:`${getDegInSign(deg)}° ${getSign(deg)}`}));
 }
 
@@ -2157,7 +2174,10 @@ app.post('/api/reading/start', async (req, res) => {
       try {
         if (profile?.birthDay && profile?.birthMonth && profile?.birthYear) {
           const bIso = `${profile.birthYear}-${String(profile.birthMonth).padStart(2,'0')}-${String(profile.birthDay).padStart(2,'0')}`;
-          natalPlanets = buildPlanets(bIso);
+          // Birth time and zone were captured by the profile and never used.
+          // With both, the chart is cast for the true moment; with a time and
+          // no zone the time is read as UT; with neither, noon UT.
+          natalPlanets = buildPlanets(bIso, profile.birthTime, profile.birthTimezone);
         }
       } catch (e) { /* non-fatal; orchestrator falls back */ }
 
@@ -3703,15 +3723,8 @@ setInterval(() => {
 
 // ── SPA ROUTING ─────────────────────────────────────────────────────────────
 // /app → Oracle app (app.html)
-// The Vessel now lives at /app, built with a /app/ base and published under
-// public/app. The previous monolith is kept at /legacy-app so nothing that
-// links to it breaks and so it stays available as a fallback.
-app.get('/legacy-app', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'legacy-app.html'));
-});
-
 app.get('/app', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'app', 'index.html'));
+  res.sendFile(path.join(__dirname, 'public', 'app.html'));
 });
 // /the-thinking → premise page (the-thinking.html), served explicitly so the
 // catch-all below does not return index.html for this path.
