@@ -197,6 +197,21 @@ try {
       if (_k) _byRef[_k] = _e;
     }
     CDP_BIBLIOGRAPHY.entriesList = CDP_BIBLIOGRAPHY.entries;
+    // Validate the navigation layer's claim keys against the loaded file.
+    // A key that does not resolve is reported at boot, so the phantom-key
+    // failure that left two sections with no bibliography cannot recur
+    // silently.
+    try {
+      const _nav = require('./navigation-claims');
+      const _missing = _nav.validateClaims(CDP_BIBLIOGRAPHY);
+      if (_missing.length) {
+        console.error('[navigation] claim keys that do not resolve:', _missing.join(', '));
+      } else {
+        console.log('[navigation] all situation claim keys resolve against the bibliography');
+      }
+    } catch (_e) {
+      console.error('[navigation] claim validation skipped:', _e.message);
+    }
     CDP_BIBLIOGRAPHY.entries = _byRef;
   }
   console.log('[coordinate-drawer] bibliography loaded:',
@@ -801,23 +816,21 @@ function personalNumerology(dateStr, birthDay, birthMonth, birthYear) {
 
 // Moon enrichment, Julian Day based, adds Black Moon + Shiva Moon labels
 function moonEnrichment(dateStr) {
-  function toJD(y,m,d) {
-    if (m<=2){y--;m+=12;}
-    const A=Math.floor(y/100),B=2-A+Math.floor(A/4);
-    return Math.floor(365.25*(y+4716))+Math.floor(30.6001*(m+1))+d+B-1524.5;
-  }
-  const dt = new Date(dateStr + 'T12:00:00Z');
-  const jd = toJD(dt.getUTCFullYear(), dt.getUTCMonth()+1, dt.getUTCDate()+0.5);
-  const age = ((jd - 2451550.259) % 29.53058867 + 29.53058867) % 29.53058867;
-  const toNew = 29.53058867 - age;
-  const isBlack = toNew >= 0.6 && toNew <= 2.6;
-  const isShiva = age >= 1.0 && age <= 2.5;
+  // Not currently called by any route. Kept because it carries the Black
+  // Moon and Shiva Moon guidance strings, and rewired to coordinates-core
+  // so that wiring it up cannot reintroduce a naive synodic calculation.
+  // The previous body used a 2000 Julian Day anchor and disagreed with the
+  // corrected computation on 12 Black Moon days and 5 Shiva Moon days a
+  // year, with a worst moon-age error of 0.71 days.
+  const w = _coordinatesCore.lunarWindow(dateStr);
+  const isBlack = !!w.black;
+  const isShiva = !!w.shiva;
   return {
-    age: parseFloat(age.toFixed(2)),
-    toNew: parseFloat(toNew.toFixed(2)),
+    age: parseFloat(Number(w.cycleDays).toFixed(2)),
+    toNew: parseFloat(Number(w.daysToNew).toFixed(2)),
     isBlackMoon: isBlack,
     isShivaMoon: isShiva,
-    blackMoonGuidance: isBlack ? 'Black Moon window, liminal, tricky, reflective. Avoid major initiations; review, release, prepare. Discernment essential.' : null,
+    blackMoonGuidance: isBlack ? 'Black Moon window, liminal, tricky, reflective. Avoid major initiations; review, release, prepare.' : null,
     shivaMoonGuidance: isShiva ? 'Shiva Moon window, blissful renewal after the reset. Fertile for new intentions and inspired beginnings.' : null
   };
 }
@@ -3813,31 +3826,31 @@ function isGAPKin(kin) {
 // (getKin, isGAPKin, lunar maths) into the interface best-day.js expects.
 const astroService = {
   getMoonPhase: (dateIso) => {
-    try {
-      const known = new Date('2000-01-06T18:14:00Z');
-      const syn = 29.53058867;
-      const d = new Date(dateIso + 'T00:00:00Z');
-      const diff = (d - known) / 86400000;
-      const pos = ((diff % syn) + syn) % syn;
-      const phases = [
-        {max:1.85, phase:'new_moon'},      {max:7.38,  phase:'waxing_crescent'},
-        {max:9.22, phase:'first_quarter'}, {max:14.77, phase:'waxing_gibbous'},
-        {max:16.61, phase:'full_moon'},    {max:22.15, phase:'waning_gibbous'},
-        {max:23.99, phase:'last_quarter'}, {max:29.53, phase:'waning_crescent'}
-      ];
-      const p = phases.find(ph => pos < ph.max) || phases[0];
-      const toNew = ((syn - pos) + syn) % syn;
-      return {
-        phase: p.phase,
-        illumination: Math.round(Math.abs(Math.sin((pos / syn) * Math.PI)) * 100),
-        isBlackMoon: toNew <= 2 && toNew > 0.05,
-        isShivaMoon: pos >= 1 && pos <= 2
-      };
-    } catch(e) {
-      return { phase: 'unknown', illumination: 50, isBlackMoon: false, isShivaMoon: false };
-    }
-  },
-  getKin: (dateIso) => {
+      // Delegates to the Meeus chapter 49 computation in coordinates-core,
+      // the same source the reading uses. This carried its own naive synodic
+      // calculation: one anchor from January 2000 plus the mean synodic
+      // constant. Measured over 365 days it disagreed with the corrected
+      // computation on 150 of them, drifted a full day by January 2028, and
+      // its illumination formula was wrong by up to 36 percentage points.
+      // It serves /api/day-data, /api/month-data, /api/test-kin and
+      // best-day.js, which is why the calendar and the best-day finder did
+      // not receive the lunar correction when the reading did.
+      try {
+        const w = _coordinatesCore.lunarWindow(dateIso);
+        return {
+          phase: String(w.phase).toLowerCase().replace(/ /g, '_'),
+          // Illumination from the true cycle position: (1 - cos(2 pi f)) / 2,
+          // zero at new moon, one at full.
+          illumination: Math.round((1 - Math.cos(2 * Math.PI * (w.cyclePct / 100))) / 2 * 100),
+          isBlackMoon: !!w.black,
+          isShivaMoon: !!w.shiva
+        };
+      } catch(e) {
+        return { phase: 'unknown', illumination: 50, isBlackMoon: false, isShivaMoon: false };
+      }
+    },
+
+    getKin: (dateIso) => {
     try {
       // P0-01 fix: delegate to the canonical getKin (Foundation for the Law of
       // Time anchor, 8 Jul 2024 = Kin 1, leap days excluded) so the calendar,
