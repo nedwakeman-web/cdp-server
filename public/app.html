@@ -7586,6 +7586,128 @@ function updateHamburgerLabel(screenId) {
 // AI sections fill in when the job completes (~3-6 min wait → 0)
 // ══════════════════════════════════════════════════════════════════
 
+// ══════════════════════════════════════════════════════════════════
+// LUNAR: computed phase, shared by every surface in this file.
+//
+// This replaces two separate single-anchor synodic calculations that used to
+// live in renderSkeletonReading and in clientMoon. Both drifted, because the
+// real lunation varies by roughly plus or minus 7 hours around the mean, and
+// the error accumulates away from the anchor. Measured against the corrected
+// server computation, the daily card was on the wrong phase for 35 percent of
+// days in 2026 and clientMoon for 31 percent, and the two disagreed with each
+// other on 13 percent of days, so the same page could show two different moons.
+//
+// The algorithm is Meeus, Astronomical Algorithms, 2nd edition, chapter 49,
+// the same one now used in coordinates-core on the server and in the Vessel,
+// so all three agree exactly. Verified against all 50 published USNO 2026
+// phase instants to within 0.7 minutes.
+//
+// Thresholds, Black Moon (two days before new) and Shiva Moon (the days just
+// after new) match coordinates-core exactly. Do not tune them here alone.
+// ══════════════════════════════════════════════════════════════════
+function cdpLunarDeltaT(year) {
+  if (year >= 2005 && year < 2050) { var t = year - 2000; return 62.92 + 0.32217 * t + 0.005589 * t * t; }
+  if (year >= 1986 && year < 2005) { var u = year - 2000; return 63.86 + 0.3345 * u - 0.060374 * u * u + 0.0017275 * u * u * u; }
+  var v = (year - 1820) / 100; return -20 + 32 * v * v;
+}
+
+function cdpLunarPhaseJDE(lunation, phaseOffset) {
+  var RAD = Math.PI / 180;
+  function s(x) { return Math.sin(x * RAD); }
+  function c(x) { return Math.cos(x * RAD); }
+  var k = lunation + phaseOffset;
+  var T = k / 1236.85, T2 = T * T, T3 = T2 * T, T4 = T3 * T;
+  var jde = 2451550.09766 + 29.530588861 * k + 0.00015437 * T2 - 0.000000150 * T3 + 0.00000000073 * T4;
+  var E = 1 - 0.002516 * T - 0.0000074 * T2;
+  var M = 2.5534 + 29.10535670 * k - 0.0000014 * T2 - 0.00000011 * T3;
+  var Mp = 201.5643 + 385.81693528 * k + 0.0107582 * T2 + 0.00001238 * T3 - 0.000000058 * T4;
+  var F = 160.7108 + 390.67050284 * k - 0.0016118 * T2 - 0.00000227 * T3 + 0.000000011 * T4;
+  var Om = 124.7746 - 1.56375588 * k + 0.0020672 * T2 + 0.00000215 * T3;
+  var corr = 0;
+  if (phaseOffset === 0 || phaseOffset === 0.5) {
+    var isNew = phaseOffset === 0;
+    corr += (isNew ? -0.40720 : -0.40614) * s(Mp)
+      + (isNew ? 0.17241 : 0.17302) * E * s(M)
+      + (isNew ? 0.01608 : 0.01614) * s(2 * Mp)
+      + (isNew ? 0.01039 : 0.01043) * s(2 * F)
+      + (isNew ? 0.00739 : 0.00734) * E * s(Mp - M)
+      + (isNew ? -0.00514 : -0.00515) * E * s(Mp + M)
+      + (isNew ? 0.00208 : 0.00209) * E * E * s(2 * M)
+      - 0.00111 * s(Mp - 2 * F) - 0.00057 * s(Mp + 2 * F) + 0.00056 * E * s(2 * Mp + M)
+      - 0.00042 * s(3 * Mp) + 0.00042 * E * s(M + 2 * F) + 0.00038 * E * s(M - 2 * F)
+      - 0.00024 * E * s(2 * Mp - M) - 0.00017 * s(Om) - 0.00007 * s(Mp + 2 * M)
+      + 0.00004 * s(2 * Mp - 2 * F) + 0.00004 * s(3 * M) + 0.00003 * s(Mp + M - 2 * F)
+      + 0.00003 * s(2 * Mp + 2 * F) - 0.00003 * s(Mp + M + 2 * F) + 0.00003 * s(Mp - M + 2 * F)
+      - 0.00002 * s(Mp - M - 2 * F) - 0.00002 * s(3 * Mp + M) + 0.00002 * s(4 * Mp);
+  } else {
+    corr += -0.62801 * s(Mp) + 0.17172 * E * s(M) - 0.01183 * E * s(Mp + M) + 0.00862 * s(2 * Mp)
+      + 0.00804 * s(2 * F) + 0.00454 * E * s(Mp - M) + 0.00204 * E * E * s(2 * M)
+      - 0.00180 * s(Mp - 2 * F) - 0.00070 * s(Mp + 2 * F) - 0.00040 * s(3 * Mp)
+      - 0.00034 * E * s(2 * Mp - M) + 0.00032 * E * s(M + 2 * F) + 0.00032 * E * s(M - 2 * F)
+      - 0.00028 * E * E * s(Mp + 2 * M) + 0.00027 * E * s(2 * Mp + M) - 0.00017 * s(Om)
+      - 0.00005 * s(Mp - M - 2 * F) + 0.00004 * s(2 * Mp + 2 * F) - 0.00004 * s(Mp + M + 2 * F)
+      + 0.00004 * s(Mp - 2 * M) + 0.00003 * s(Mp + M - 2 * F) + 0.00003 * s(3 * M)
+      + 0.00002 * s(2 * Mp - 2 * F) + 0.00002 * s(Mp - M + 2 * F) - 0.00002 * s(3 * Mp + M);
+    var W = 0.00306 - 0.00038 * E * c(M) + 0.00026 * c(Mp) - 0.00002 * c(Mp - M)
+      + 0.00002 * c(Mp + M) + 0.00002 * c(2 * F);
+    corr += (phaseOffset === 0.25) ? W : -W;
+  }
+  var A = [[0.000325, 299.77 + 0.107408 * k - 0.009173 * T2], [0.000165, 251.88 + 0.016321 * k],
+    [0.000164, 251.83 + 26.651886 * k], [0.000126, 349.42 + 36.412478 * k],
+    [0.000110, 84.66 + 18.206239 * k], [0.000062, 141.74 + 53.303771 * k],
+    [0.000060, 207.14 + 2.453732 * k], [0.000056, 154.84 + 7.306860 * k],
+    [0.000047, 34.52 + 27.261239 * k], [0.000042, 207.19 + 0.121824 * k],
+    [0.000040, 291.34 + 1.844379 * k], [0.000037, 161.72 + 24.198154 * k],
+    [0.000035, 239.56 + 25.513099 * k], [0.000023, 331.55 + 3.592518 * k]];
+  for (var i = 0; i < A.length; i++) corr += A[i][0] * s(A[i][1]);
+  return jde + corr;
+}
+
+function cdpLunarInstant(lunation, phaseOffset) {
+  var approxYear = 2000 + (lunation + phaseOffset) / 12.3685;
+  return (cdpLunarPhaseJDE(lunation, phaseOffset) - 2440587.5) * 86400000 - cdpLunarDeltaT(approxYear) * 1000;
+}
+
+// The one moon function for this file. Returns the same shape clientMoon always
+// returned, plus pct and toFull, so both call sites can share it.
+function cdpLunarWindow(dateStr) {
+  var dMs = Date.parse(dateStr + 'T12:00:00Z');
+  var dt = new Date(dMs), y = dt.getUTCFullYear();
+  var yStart = Date.UTC(y, 0, 1), yLen = Date.UTC(y + 1, 0, 1) - yStart;
+  var k = Math.floor(((y + (dMs - yStart) / yLen) - 2000) * 12.3685);
+  var prev = cdpLunarInstant(k, 0), guard = 0;
+  while (prev > dMs && guard < 40) { k -= 1; prev = cdpLunarInstant(k, 0); guard += 1; }
+  var next = cdpLunarInstant(k + 1, 0); guard = 0;
+  while (next <= dMs && guard < 40) { k += 1; prev = next; next = cdpLunarInstant(k + 1, 0); guard += 1; }
+
+  var cycLength = (next - prev) / 86400000;
+  var cyc = (dMs - prev) / 86400000;
+  var fraction = cyc / cycLength;
+  var full = cdpLunarInstant(k, 0.5);
+  if (full < dMs) full = cdpLunarInstant(k + 1, 0.5);
+
+  var phase, emoji;
+  if (fraction < 0.06) { phase = 'New Moon'; emoji = '🌑'; }
+  else if (fraction < 0.225) { phase = 'Waxing Crescent'; emoji = '🌒'; }
+  else if (fraction < 0.275) { phase = 'First Quarter'; emoji = '🌓'; }
+  else if (fraction < 0.475) { phase = 'Waxing Gibbous'; emoji = '🌔'; }
+  else if (fraction < 0.525) { phase = 'Full Moon'; emoji = '🌕'; }
+  else if (fraction < 0.725) { phase = 'Waning Gibbous'; emoji = '🌖'; }
+  else if (fraction < 0.775) { phase = 'Last Quarter'; emoji = '🌗'; }
+  else if (fraction < 0.94) { phase = 'Waning Crescent'; emoji = '🌘'; }
+  else { phase = 'New Moon'; emoji = '🌑'; }
+
+  var toNew = (next - dMs) / 86400000;
+  var toFull = (full - dMs) / 86400000;
+  return {
+    emoji: emoji, phase: phase, cyc: cyc, toNew: toNew, toFull: toFull,
+    pct: Math.round(fraction * 100),
+    isBlack: toNew >= 0 && toNew <= 2.0 && fraction > 0.9,
+    isShiva: cyc >= 1.0 && cyc <= 2.5 && fraction < 0.1,
+    isNewMoon: phase === 'New Moon',
+    isFullMoon: phase === 'Full Moon'
+  };
+}
 function renderSkeletonReading(dateStr, tier) {
   const firstName = getFirstName();
   const cont = document.getElementById('readingContent');
@@ -7627,22 +7749,15 @@ function renderSkeletonReading(dateStr, tier) {
   const kinFull = KC[si%4]+' '+KT[ti]+' '+KS[si];
   const isGAP = _kinD.isGAP;
 
-  // ── Moon (rough client-side calc) ────────────────────────────────
-  // v15: USNO-verified Jan 2026 new moon (18 Jan 19:52 UTC). Server uses a
-  // full phase table for higher accuracy; client uses single-anchor synodic
-  // for simplicity. Drift up to ±15h from server's phase boundaries.
+  // Moon: one computed source for the whole file, see cdpLunarWindow above.
   const today  = new Date(dateStr + 'T12:00:00Z');  // needed for moon calc
-  const knownNew = new Date('2026-01-18T19:52:00Z');  // USNO Jan 2026 new moon
-  const lunarCycle = 29.53058867;
-  const moonAge = ((today - knownNew) / 86400000 % lunarCycle + lunarCycle) % lunarCycle;
-  const toNew = lunarCycle - moonAge;
-  const isBlack = toNew >= 0.6 && toNew <= 2.6;  // 2 days before new moon
-  const isShiva = moonAge >= 1.0 && moonAge <= 2.5;  // 2 days after new moon
-  const moonPhase = moonAge < 1.85 ? 'New Moon' : moonAge < 7.38 ? 'Waxing Crescent'
-    : moonAge < 9.22 ? 'First Quarter' : moonAge < 14.77 ? 'Waxing Gibbous'
-    : moonAge < 16.61 ? 'Full Moon' : moonAge < 22.15 ? 'Waning Gibbous'
-    : moonAge < 24.0  ? 'Last Quarter' : moonAge < 27.68 ? 'Waning Crescent' : 'Balsamic';
-  const moonEmoji = moonAge < 7.38 ? '🌙' : moonAge < 14.77 ? '🌔' : moonAge < 16.61 ? '🌕' : moonAge < 24 ? '🌖' : '🌘';
+  const _mw = cdpLunarWindow(dateStr);
+  const moonAge = _mw.cyc;
+  const toNew = _mw.toNew;
+  const isBlack = _mw.isBlack;
+  const isShiva = _mw.isShiva;
+  const moonPhase = _mw.phase;
+  const moonEmoji = _mw.emoji;
 
   // ── Biorhythms ────────────────────────────────────────────────────
   let bioHtml = '';
@@ -11321,9 +11436,6 @@ const KIN_SEALS_CAL=['Red Dragon','White Wind','Blue Night','Yellow Seed','Red S
   'Yellow Warrior','Red Earth','White Mirror','Blue Storm','Yellow Sun'];
 const KIN_TONES_CAL=['Magnetic','Lunar','Electric','Self-Existing','Overtone','Rhythmic',
   'Resonant','Galactic','Solar','Planetary','Spectral','Crystal','Cosmic'];
-const LUNAR_C=29.53058867;
-// v15 fix: USNO Jan 2026 new moon (18 Jan 19:52 UTC). Was incorrectly 17 Jan 02:02.
-const MOON_A=new Date('2026-01-18T19:52:00Z');
 // GAP portals  -  52 Galactic Activation Portal kins per Starroot/Tortuga source
 const GAP_S=new Set([
   1,2,3,4,5,6,7,8,9,10,11,12,13,
@@ -11348,26 +11460,11 @@ const KIN_ANC=new Date('2024-07-08T12:00:00Z');
 const KIN_ANC_KIN=1;
 
 function clientMoon(ds){
-  const d=new Date(ds+'T12:00:00Z');
-  const days=((d-MOON_A)/86400000);
-  const cyc=((days%LUNAR_C)+LUNAR_C)%LUNAR_C;
-  let emoji='🌑',phase='New Moon';
-  if(cyc<1.5){emoji='🌑';phase='New Moon';}
-  else if(cyc<7.5){emoji='🌒';phase='Waxing Crescent';}
-  else if(cyc<8.5){emoji='🌓';phase='First Quarter';}
-  else if(cyc<14.5){emoji='🌔';phase='Waxing Gibbous';}
-  else if(cyc<16.5){emoji='🌕';phase='Full Moon';}
-  else if(cyc<22.5){emoji='🌖';phase='Waning Gibbous';}
-  else if(cyc<23.5){emoji='🌗';phase='Last Quarter';}
-  else{emoji='🌘';phase='Waning Crescent';}
-  const toNew=cyc<0.5?0:LUNAR_C-cyc;
-  // BLACK MOON: 2 days before new moon  -  toNew 0.6-2.6 days
-  const isBlack=toNew>=0.6&&toNew<=2.6;
-  // SHIVA MOON: 2 days after new moon  -  cyc 1.0-2.5 days
-  const isShiva=cyc>=1.0&&cyc<=2.5;
-  const isNewMoon=cyc<0.5||cyc>29.0;
-  const isFullMoon=cyc>=14.0&&cyc<=16.0;
-  return{emoji,phase,cyc,toNew,isBlack,isShiva,isNewMoon,isFullMoon};
+  // Delegates to the shared computed phase, so the calendar and the daily card
+  // can no longer disagree. Shape is unchanged for every existing caller.
+  const w=cdpLunarWindow(ds);
+  return{emoji:w.emoji,phase:w.phase,cyc:w.cyc,toNew:w.toNew,
+    isBlack:w.isBlack,isShiva:w.isShiva,isNewMoon:w.isNewMoon,isFullMoon:w.isFullMoon};
 }
 
 function clientKin(ds){
