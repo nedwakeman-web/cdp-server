@@ -1299,6 +1299,16 @@ function callAPI(model, maxTok, sys, user, hardCapMs) {
 function normaliseProfileFields(p) {
   if (!p || typeof p !== 'object') return p;
   const n = Object.assign({}, p);
+  // The Vessel sends the birth date as "dob"; older clients send "birthDate" or
+  // "birth_date". Accept all of them, otherwise the personal numerology and the
+  // natal chart are silently computed from nothing.
+  if (!n.birthDate && (n.dob || n.birth_date || n.dateOfBirth)) {
+    n.birthDate = n.dob || n.birth_date || n.dateOfBirth;
+  }
+  if (!n.birthTime && (n.birth_time || n.timeOfBirth)) n.birthTime = n.birth_time || n.timeOfBirth;
+  if (!n.birthTimezone && (n.birth_timezone || n.timezone || n.tz)) {
+    n.birthTimezone = n.birth_timezone || n.timezone || n.tz;
+  }
   if (n.birthDate && (!n.birthYear || !n.birthMonth || !n.birthDay)) {
     const m = String(n.birthDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (m) {
@@ -1749,7 +1759,7 @@ Three Layers. Day: ${num.ud3?.day?.reduced||num.ud} (${num.ud3?.day?.meaning?.ti
 Universal Day: ${num.ud}: ${num.udM?.n} | ${num.udM?.k}
 Month Energy (${new Date(dateStr + 'T12:00:00Z').toLocaleDateString('en-GB', {month:'long'})}): ${num.mEn}: ${num.mEnM?.n}
 Year Energy (${dateStr.slice(0,4)}): ${num.yEn}: ${num.yEnM?.n}
-Personal Year: ${num.py || 'n/a'} | Personal Month: ${num.pm || 'n/a'} | Personal Day: ${num.pd || 'n/a'}
+Personal Year: ${num.py || 'n/a'} | Personal Month: ${num.pm || 'n/a'} | Personal Day: ${num.pd || 'n/a'}${num.pd ? '' : '\nNO BIRTH DATE IS ON FILE. This reader has no Personal Year, Personal Month, Personal Day or Life Path today. Any number in the three energies block below is the collective number standing in for the time of day. Never call it personal, never pair it with the Universal Day as a doubling, a convergence or an echo, and say once, plainly, that personal numerology is unavailable without a birth date.'}
 THREE ENERGIES OF DAY: Morning=${num.pd || num.ud} (${NUM[num.pd || num.ud]?.n}), Afternoon=${num.pm || num.mEn} (${NUM[num.pm || num.mEn]?.n}), Evening=${num.py || num.yEn} (${NUM[num.py || num.yEn]?.n})
 
 DREAMSPELL (Argüelles 1987, modern system):
@@ -1772,7 +1782,7 @@ Generate the FULL ORACLE READING as valid JSON (no markdown, no fences, no pream
   "synthesis": "<2-3 sentence italic opening, synthesise ALL four frameworks into the single deepest truth for ${firstName} today. Weave the Dreamspell Kin, Universal Day, dominant transit, and moon phase into one resonant, specific, memorable statement. This is the headline they carry all day. Where the Saturn-Neptune historical resonance is named, cite Tarnas 2006 inline.>",
   "numerology": {
     "headline": "UD ${num.ud}: ${num.udM?.n}: <one punchy, ${firstName}-specific sentence connecting their number to their current chapter>",
-    "body": "<4 substantial paragraphs: (1) What Universal Day ${num.ud} (${num.udM?.n}) means specifically for ${firstName} today, named context, named chapter, named projects or relationships from their profile. Cite Drayer 2002 or Kahn 2001 inline for the Pythagorean numerology framework. (2) How UD ${num.ud} interacts with their Life Path ${num.lp || 'number'}, what tension or alignment emerges between daily energy and core soul pattern. (3) Personal Day ${num.pd || num.ud} meaning, its shadow side, and how ${firstName} can work with rather than against it. (4) How Personal Month ${num.pm || ''} colours everything this month, what it amplifies, what it challenges, what it asks ${firstName} to build or release.>",
+    "body": "<4 substantial paragraphs: (1) What Universal Day ${num.ud} (${num.udM?.n}) means specifically for ${firstName} today, named context, named chapter, named projects or relationships from their profile. Cite Drayer 2002 or Kahn 2001 inline for the Pythagorean numerology framework. (2) How UD ${num.ud} interacts with their Life Path ${num.lp || 'number'}, what tension or alignment emerges between daily energy and core soul pattern. (3) ${num.pd ? 'Personal Day ' + num.pd + ' meaning, its shadow side, and how ' + firstName + ' can work with rather than against it.' : 'There is no birth date on file, so there is no Personal Day for today. Say that plainly in one sentence. Do NOT substitute the Universal Day for it and do NOT describe any doubling or convergence of personal and universal numbers. Use the rest of this paragraph for what Universal Day ' + num.ud + ' asks of anyone, naming it as the collective number rather than theirs.'} (4) How Personal Month ${num.pm || ''} colours everything this month, what it amplifies, what it challenges, what it asks ${firstName} to build or release.>",
     "three_energies": {
       "morning": {"num": ${num.pd || num.ud}, "name": "${NUM[num.pd || num.ud]?.n}", "guidance": "<3 concrete sentences for ${firstName}'s morning, specific action, specific awareness, what this energy most rewards in the first part of the day>"},
       "afternoon": {"num": ${num.pm || num.mEn}, "name": "${NUM[num.pm || num.mEn]?.n}", "guidance": "<3 concrete sentences for ${firstName}'s afternoon, how the energy shifts, what becomes available, specific advice for the middle of the day>"},
@@ -2481,7 +2491,9 @@ app.post('/api/reading/start', async (req, res) => {
       if (num && reading.numerology) {
         reading.numerology.three_energies = {
           day:        { n: num.ud,            label: num.udM && num.udM.n ? 'Master ' + num.udM.n : 'Universal Day ' + num.ud },
-          day_month:  { n: num.pd || num.ud,  label: 'Personal Day ' + (num.pd || num.ud) },
+          day_month:  num.pd
+              ? { n: num.pd, label: 'Personal Day ' + num.pd }
+              : { n: num.ud, label: 'Universal Day ' + num.ud + ' (no birth date on file)' },
           full_date:  { n: num.py,            label: 'Personal Year ' + num.py }
         };
       }
