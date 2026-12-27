@@ -1,14 +1,19 @@
 {
   "name": "cdp-server",
   "version": "7.0.0",
-  "description": "Cosmic Daily Planner — Railway Server v7 (Streaming)",
+  "description": "Cosmic Daily Planner, Railway Server v7 (Streaming)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "build:coordinates": "tsc lib/coordinates-core.ts --module commonjs --target es2020 --lib es2020,dom --strict --outDir lib && mv lib/coordinates-core.js lib/coordinates-core.cjs && cp lib/coordinates-core.cjs coordinates-core.cjs",
+    "test:lunar": "node tests/test-lunar-usno.cjs",
+    "test:fresh": "node tests/test-coordinates-fresh.cjs",
+    "test": "node tests/test-lunar-usno.cjs && node tests/test-coordinates-fresh.cjs"
   },
   "dependencies": {
-    "express": "^4.18.2"
+    "express": "^4.18.2",
+    "@supabase/supabase-js": "^2.121.0"
   },
   "engines": {
     "node": ">=20.0.0"

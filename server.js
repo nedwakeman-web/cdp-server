@@ -185,6 +185,20 @@ try {
   const bibPath = path.join(__dirname, 'bibliography.json');
   const raw = fs.readFileSync(bibPath, 'utf8');
   CDP_BIBLIOGRAPHY = JSON.parse(raw);
+
+  // The bibliography of record holds entries as an array, the standard shape and
+  // the one the frontend loader iterates. Everything downstream of this point
+  // indexes entries by ref id, so normalise once here rather than at every call
+  // site. Tolerant of the older object shape, so an older file still loads.
+  if (CDP_BIBLIOGRAPHY && Array.isArray(CDP_BIBLIOGRAPHY.entries)) {
+    const _byRef = {};
+    for (const _e of CDP_BIBLIOGRAPHY.entries) {
+      const _k = _e && (_e.id || _e.ref);
+      if (_k) _byRef[_k] = _e;
+    }
+    CDP_BIBLIOGRAPHY.entriesList = CDP_BIBLIOGRAPHY.entries;
+    CDP_BIBLIOGRAPHY.entries = _byRef;
+  }
   console.log('[coordinate-drawer] bibliography loaded:',
     Object.keys(CDP_BIBLIOGRAPHY.entries || {}).length, 'entries');
 } catch (e) {
@@ -809,110 +823,54 @@ function moonEnrichment(dateStr) {
 // labelled phase. For dates between named phases, interpolate using
 // fraction of cycle from prior new moon to next new moon.
 // ══════════════════════════════════════════════════════════════════
-const LUNAR=29.53058867;
+// ══════════════════════════════════════════════════════════════════
+// The moon is computed by the shared coordinate core, not tabulated here.
+//
+// This block previously held a second, independent copy of the 2026 USNO
+// phase table, duplicating lib/coordinates-core. Two copies meant two places
+// to be wrong, and both were: the first and last quarter timestamps did not
+// match USNO (by up to 1.9 days, putting 15 days of 2026 on the wrong phase
+// label), and the table expired on 8 January 2027, after which every date
+// returned a permanent New Moon with Black Moon and Shiva Moon never firing.
+//
+// coordinates-core now computes the phase from Meeus, Astronomical Algorithms,
+// 2nd edition, chapter 49, verified against all 50 published USNO 2026
+// instants to within 0.7 minutes by tests/test-lunar-usno.cjs. Delegating to
+// it keeps one implementation, so the server and the browser can no longer
+// disagree about what the moon is doing.
+//
+// getMoon keeps its original return shape exactly: phase, emoji, desc, cycle,
+// pct, toNew, toFull as before, with cycle, toNew and toFull still strings to
+// one decimal place, so no caller needs to change.
+// ══════════════════════════════════════════════════════════════════
+const _coordinatesCore = require('./coordinates-core.cjs');
 
-// USNO-derived 2026 lunar phases (UTC). Cross-verified against multiple sources.
-const PHASES_2026 = {
-  newMoons: [
-    '2026-01-18T19:52:00Z','2026-02-17T12:01:00Z','2026-03-19T01:23:00Z',
-    '2026-04-17T11:51:00Z','2026-05-16T20:01:00Z','2026-06-15T02:54:00Z',
-    '2026-07-14T09:43:00Z','2026-08-12T17:36:00Z','2026-09-11T03:27:00Z',
-    '2026-10-10T15:50:00Z','2026-11-09T07:01:00Z','2026-12-09T00:51:00Z'
-  ],
-  firstQuarters: [
-    '2026-01-26T05:48:00Z','2026-02-24T15:28:00Z','2026-03-26T01:18:00Z',
-    '2026-04-24T11:32:00Z','2026-05-23T22:53:00Z','2026-06-22T11:55:00Z',
-    '2026-07-22T02:55:00Z','2026-08-20T20:40:00Z','2026-09-19T16:46:00Z',
-    '2026-10-18T13:13:00Z','2026-11-17T08:48:00Z','2026-12-17T03:09:00Z'
-  ],
-  fullMoons: [
-    '2026-01-03T10:02:00Z','2026-02-01T22:09:00Z','2026-03-03T11:38:00Z',
-    '2026-04-02T01:11:00Z','2026-05-01T16:23:00Z','2026-05-31T08:45:00Z',
-    '2026-06-29T23:57:00Z','2026-07-29T13:36:00Z','2026-08-28T03:18:00Z',
-    '2026-09-26T16:49:00Z','2026-10-26T07:12:00Z','2026-11-24T15:53:00Z',
-    '2026-12-24T01:28:00Z'
-  ],
-  lastQuarters: [
-    '2026-01-10T15:48:00Z','2026-02-09T07:43:00Z','2026-03-10T19:25:00Z',
-    '2026-04-09T05:51:00Z','2026-05-09T16:11:00Z','2026-06-08T03:01:00Z',
-    '2026-07-07T15:30:00Z','2026-08-06T05:51:00Z','2026-09-04T22:33:00Z',
-    '2026-10-04T17:12:00Z','2026-11-03T11:20:00Z','2026-12-03T03:54:00Z'
-  ]
+const MOON_EMOJI = {
+  'New Moon': '🌑',
+  'Waxing Crescent': '🌒',
+  'First Quarter': '🌓',
+  'Waxing Gibbous': '🌔',
+  'Full Moon': '🌕',
+  'Waning Gibbous': '🌖',
+  'Last Quarter': '🌗',
+  'Waning Crescent': '🌘'
 };
 
-// Pre-2026 fallback: 20 Dec 2025 new moon (USNO)
-const FALLBACK_PRE2026_NEW = new Date('2025-12-20T01:43:00Z');
-
-function _sameUTCDay(a, b) {
-  return a.getUTCFullYear() === b.getUTCFullYear()
-    && a.getUTCMonth() === b.getUTCMonth()
-    && a.getUTCDate() === b.getUTCDate();
-}
-
 function getMoon(dateStr){
-  const d=new Date(dateStr+'T12:00:00Z');
-
-  // 1. Exact named-phase dates (calendar-day match) take precedence
-  for(const ns of PHASES_2026.newMoons) if(_sameUTCDay(new Date(ns),d))
-    return _moonResult('New Moon','🌑','Dark time, seed intention in silence',0,d);
-  for(const fs of PHASES_2026.fullMoons) if(_sameUTCDay(new Date(fs),d))
-    return _moonResult('Full Moon','🌕','Illumination, what is real becomes visible',14.77,d);
-  for(const fq of PHASES_2026.firstQuarters) if(_sameUTCDay(new Date(fq),d))
-    return _moonResult('First Quarter','🌓','Decisive action, push through resistance',7.38,d);
-  for(const lq of PHASES_2026.lastQuarters) if(_sameUTCDay(new Date(lq),d))
-    return _moonResult('Last Quarter','🌗','Reassess, release what no longer serves',22.15,d);
-
-  // 2. Find most recent new moon BEFORE target, and next new moon AFTER target
-  let lastNew=null, nextNew=null;
-  for(const ns of PHASES_2026.newMoons){
-    const n=new Date(ns);
-    if(n<=d) lastNew=n;
-    else { nextNew=n; break; }
-  }
-  if(!lastNew) lastNew=FALLBACK_PRE2026_NEW;
-  if(!nextNew) nextNew=new Date(lastNew.getTime()+LUNAR*86400000);
-
-  const cyc=(d-lastNew)/86400000;
-  const cycLength=(nextNew-lastNew)/86400000;
-  const fraction=cyc/cycLength;  // 0 to 1
-
-  let phase, emoji, desc;
-  // Phase boundaries (fraction of cycle from new to new):
-  // new       0.000
-  // crescent  0.000-0.250 (first quarter at 0.250)
-  // waxing-g  0.250-0.500 (full at 0.500)
-  // waning-g  0.500-0.750 (last quarter at 0.750)
-  // crescent  0.750-1.000 (next new at 1.000)
-  if(fraction<0.06){phase='New Moon';emoji='🌑';desc='Dark time, seed intention in silence';}
-  else if(fraction<0.225){phase='Waxing Crescent';emoji='🌒';desc='Build momentum, plant seeds';}
-  else if(fraction<0.275){phase='First Quarter';emoji='🌓';desc='Decisive action, push through resistance';}
-  else if(fraction<0.475){phase='Waxing Gibbous';emoji='🌔';desc='Refine, polish, prepare for release';}
-  else if(fraction<0.525){phase='Full Moon';emoji='🌕';desc='Illumination, what is real becomes visible';}
-  else if(fraction<0.725){phase='Waning Gibbous';emoji='🌖';desc='Harvest, integrate, share wisdom';}
-  else if(fraction<0.775){phase='Last Quarter';emoji='🌗';desc='Reassess, release what no longer serves';}
-  else if(fraction<0.94){phase='Waning Crescent';emoji='🌘';desc='Rest, reflect, prepare for rebirth';}
-  else{phase='New Moon';emoji='🌑';desc='Dark time, seed intention in silence';}
-
-  return _moonResult(phase,emoji,desc,cyc,d,fraction,cycLength);
-}
-
-function _moonResult(phase,emoji,desc,cyc,d,fraction,cycLength){
-  cyc=cyc||0;
-  cycLength=cycLength||LUNAR;
-  fraction=fraction!=null?fraction:(cyc/cycLength);
-  const pct=Math.round(fraction*100);
-  // Days until next named phase (rough)
-  let toNew, toFull;
-  if(fraction<=0.5){toFull=(0.5-fraction)*cycLength; toNew=(1-fraction)*cycLength;}
-  else{toFull=(1.5-fraction)*cycLength; toNew=(1-fraction)*cycLength;}
-  // Black Moon: 2 days BEFORE new moon (toNew between 0 and 2.0)
-  const isBlack=toNew>=0&&toNew<=2.0&&fraction>0.9;
-  // Shiva Moon: 1.0 to 2.5 days after new moon
-  const isShiva=cyc>=1.0&&cyc<=2.5&&fraction<0.1;
-  const isNewMoon=phase==='New Moon';
-  const isFullMoon=phase==='Full Moon';
-  return{phase,emoji,desc,cycle:cyc.toFixed(1),pct,toNew:toNew.toFixed(1),toFull:toFull.toFixed(1),
-    isBlack,isShiva,isNewMoon,isFullMoon};
+  const w = _coordinatesCore.lunarWindow(dateStr);
+  return {
+    phase: w.phase,
+    emoji: MOON_EMOJI[w.phase] || '🌙',
+    desc: w.meaning,
+    cycle: w.cycleDays.toFixed(1),
+    pct: w.cyclePct,
+    toNew: w.daysToNew.toFixed(1),
+    toFull: w.daysToFull.toFixed(1),
+    isBlack: w.black,
+    isShiva: w.shiva,
+    isNewMoon: w.isNew,
+    isFullMoon: w.isFull
+  };
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -2122,6 +2080,24 @@ app.post('/api/reading/start', async (req, res) => {
     }
   } catch(e) { /* non-fatal */ }
 
+  // Continuity: the client sends no recentHistory, so without this the
+  // persisted summaries never reach the prompt. Read the three most recent,
+  // and fall back to the durable store for an intention carried in.
+  const continuityHistory = (Array.isArray(recentHistory) && recentHistory.length)
+    ? recentHistory
+    : await loadContinuityHistory(readerKey, 3);
+  yesterdayIntention = await resolveCarriedIntention(readerKey, ds, yesterdayIntention);
+  if (continuityHistory.length || yesterdayIntention) {
+    try {
+      const _chars = continuityHistory.reduce((a, h) => a + String(h.summary || '').length, 0);
+      v19_metrics.recordContextBuild(Math.ceil(_chars * 0.25), continuityHistory.length, 500);
+    } catch (_e) { /* metrics are never load bearing */ }
+    console.log('[continuity] user=' + (readerKey ? String(readerKey).slice(0, 8) : 'anon')
+      + ' summaries=' + continuityHistory.length
+      + ' intention=' + (yesterdayIntention ? 'yes' : 'no')
+      + ' durable=' + memoryStore.isDurable());
+  }
+
   jobs.set(jobId, {
     status: 'pending',
     startedAt: Date.now(),
@@ -2199,7 +2175,7 @@ app.post('/api/reading/start', async (req, res) => {
         dateStr: ds,
         planets, moon, kin, num, aspects,
         weekAhead,
-        recentHistory: recentHistory || [],
+        recentHistory: continuityHistory,
         yesterdayIntention,
         natalPlanets,
         threads: buildBthreads
@@ -2568,7 +2544,11 @@ app.post('/api/reading', async (req, res) => {
       }
     } catch(e) { /* non-fatal */ }
 
-    const r = await generateReading(ds, profile || {}, reqTier, recentHistory || [], undefined, undefined, undefined, undefined, undefined, yesterdayIntention);
+    const _syncHistory = (Array.isArray(recentHistory) && recentHistory.length)
+      ? recentHistory
+      : await loadContinuityHistory(userKey, 3);
+    yesterdayIntention = await resolveCarriedIntention(userKey, ds, yesterdayIntention);
+    const r = await generateReading(ds, profile || {}, reqTier, _syncHistory, undefined, undefined, undefined, undefined, undefined, yesterdayIntention);
     const elapsed = Date.now() - tStart;
     console.log(`[reading DONE] tier=${reqTier} elapsed=${elapsed}ms hasReading=${!!r} hasError=${!!r?.error}`);
     res.json(r);
@@ -4305,10 +4285,32 @@ function deriveSummaryFromReading(reading, tier, dateStr) {
 // and then persist; on a write failure we log and move on.
 function persistReadingSummary(userKey, reading, tier, dateStr) {
   if (!userKey || !reading) return;
+
+  // Quality gate on what enters the continuity record. Before the read-back
+  // was wired, a mostly failed reading was stored anyway and nothing read it,
+  // so it was harmless. Now that stored summaries compose the next reading,
+  // storing fallback prose would mean tomorrow is written from the sentence
+  // that says today could not be written. Require a majority of sections to
+  // have succeeded.
+  const _sections = Array.isArray(reading.sections) ? reading.sections : null;
+  if (_sections && _sections.length) {
+    const _ok = _sections.filter((x) => x && x.ok).length;
+    if (_ok * 2 < _sections.length) {
+      console.log('[persistReadingSummary] skipped, ' + _ok + '/' + _sections.length + ' sections composed');
+      return;
+    }
+  }
+
   Promise.resolve()
     .then(() => {
       const summary = deriveSummaryFromReading(reading, tier, dateStr);
       if (!summary.insight) return null;
+      // Second gate: the fallback sentence can survive a majority-ok reading
+      // when the synthesis itself is the section that failed.
+      if (/could not be composed|please retry the reading/i.test(summary.insight)) {
+        console.log('[persistReadingSummary] skipped, insight is fallback prose');
+        return null;
+      }
       return memoryStore.storeSummary(userKey, summary).then((stored) => {
         if (stored) {
           v19_metrics.recordSummaryStore(summary.themes.length, summary.insight.length);
@@ -4318,6 +4320,58 @@ function persistReadingSummary(userKey, reading, tier, dateStr) {
       });
     })
     .catch((e) => console.error('[persistReadingSummary]', e.message));
+}
+
+// Continuity read-back. persistReadingSummary has been writing summaries since
+// the substrate was built; nothing ever read them into a reading, so they
+// accumulated unused. These two helpers close that loop. Both are defensive:
+// a failure here must never stop a reading being produced.
+
+// Map stored summaries into the shape buildProfileContext already expects for
+// recentHistory. Rows whose themes mark them as a typed intention are excluded,
+// because an intention is the person's own words, not a prior reading.
+async function loadContinuityHistory(userKey, limit) {
+  if (!userKey) return [];
+  try {
+    const rows = await memoryStore.getRecentSummaries(userKey, 12);
+    if (!rows || !rows.length) return [];
+    const isIntention = (r) => Array.isArray(r.themes)
+      && r.themes.some((t) => String(t).toLowerCase() === 'intention');
+    return rows
+      .slice()
+      .reverse()
+      .filter((r) => r && r.insight && !isIntention(r))
+      .slice(0, limit || 3)
+      .map((r) => ({
+        reading_date: r.date || String(r.created_at || '').slice(0, 10),
+        summary: String(r.insight).slice(0, 400),
+      }));
+  } catch (e) {
+    console.warn('[loadContinuityHistory]', e && e.message);
+    return [];
+  }
+}
+
+// Resolve the intention carried in from a previous day. The in-process map is
+// authoritative within a container lifetime; the durable store is the fallback
+// that survives a restart once Supabase is configured.
+async function resolveCarriedIntention(userKey, dsIso, inMemoryValue) {
+  if (inMemoryValue) return inMemoryValue;
+  if (!userKey) return null;
+  try {
+    const rows = await memoryStore.getRecentSummaries(userKey, 12);
+    if (!rows || !rows.length) return null;
+    const today = String(dsIso || '').slice(0, 10);
+    const intentions = rows.filter((r) => r && r.insight
+      && Array.isArray(r.themes)
+      && r.themes.some((t) => String(t).toLowerCase() === 'intention')
+      && String(r.date || r.created_at || '').slice(0, 10) !== today);
+    if (!intentions.length) return null;
+    return String(intentions[intentions.length - 1].insight).slice(0, 240);
+  } catch (e) {
+    console.warn('[resolveCarriedIntention]', e && e.message);
+    return null;
+  }
 }
 
 function v19_dayString(date, timezone) {
@@ -4501,6 +4555,31 @@ app.post('/api/compass/reply', async (req, res) => {
     const safeName = (name && typeof name === 'string')
       ? name.trim().slice(0, 60)
       : '';
+
+    // The composer is where people actually write. /api/compass/intention was
+    // built to hold that and nothing ever called it, so what a person typed was
+    // answered and then dropped. Persist it here under the same key and day
+    // shape the intention route uses, and mirror it into the durable store so
+    // it survives a restart. Neither write may block or break the reply.
+    try {
+      const _ik = (typeof v19_userKey === 'function') ? v19_userKey(req) : null;
+      if (_ik) {
+        const _tz = (typeof v19_userTimezone === 'function') ? v19_userTimezone(req) : null;
+        const _day = v19_dayString(new Date(), _tz);
+        const _text = cleanIntention.slice(0, 240);
+        if (!v19_intentions.has(_ik)) v19_intentions.set(_ik, {});
+        v19_intentions.get(_ik)[_day] = _text;
+        Promise.resolve()
+          .then(() => memoryStore.storeSummary(_ik, {
+            at: Date.now(), date: _day, tier: null,
+            themes: ['intention'], insight: _text,
+            user_state: null, source_reading_id: null,
+          }))
+          .catch((e) => console.warn('[compass intention persist]', e && e.message));
+        console.log('[compass reply] intention saved user=' + String(_ik).slice(0, 8)
+          + ' day=' + _day + ' chars=' + _text.length);
+      }
+    } catch (_e) { /* non-fatal: the reply is the product */ }
 
     const ctx = (context && typeof context === 'object') ? context : {};
     const ctxKin = String(ctx.kin || '').slice(0, 120);
