@@ -225,7 +225,7 @@
     drawTracked(ctx, 'COSMIC DAILY PLANNER', x, footY, 2);
     ctx.fillStyle = BRAND.textDim;
     ctx.font = '400 17px ' + BRAND.sans;
-    var link = String(spec.brandLink || 'cosmicdailyplanner.com').replace(/^https?:\/\//, '');
+    var link = String(spec.shareUrl || 'cosmicdailyplanner.com').replace(/^https?:\/\//, '');
     var linkW = ctx.measureText(link).width;
     ctx.fillText(link, F.w - F.pad - linkW, footY);
 
@@ -520,111 +520,6 @@
   }
 
   /* ----------------------------------------------------------------------
-   * Track B: per reading link with its own Open Graph image.
-   * A link is created only when the user chooses a link share, never on
-   * download or native file share, so nothing is persisted speculatively.
-   * -------------------------------------------------------------------- */
-  function apiBase() {
-    // Explicit override wins.
-    try {
-      if (typeof window !== 'undefined' && window.CDP_API_BASE) {
-        return String(window.CDP_API_BASE).replace(/\/+$/, '');
-      }
-    } catch (e) {}
-    // Otherwise reuse the app's existing API_BASE global so share calls route
-    // exactly like every other API call (relative on Railway, absolute backend
-    // URL when served from Netlify). typeof guard avoids a ReferenceError if it
-    // is not present.
-    try {
-      if (typeof API_BASE !== 'undefined' && API_BASE != null) {
-        return String(API_BASE).replace(/\/+$/, '');
-      }
-    } catch (e) {}
-    return '';
-  }
-
-  function blobToBase64(blob) {
-    return new Promise(function (resolve, reject) {
-      var fr = new FileReader();
-      fr.onload = function () { resolve(String(fr.result).replace(/^data:image\/png;base64,/, '')); };
-      fr.onerror = reject;
-      fr.readAsDataURL(blob);
-    });
-  }
-
-  function specDescription(spec) {
-    var src = stripMarkdown(spec.body || spec.title || '');
-    if (src.length <= 200) return src;
-    var cut = src.slice(0, 200);
-    return cut.replace(/\s+\S*$/, '') + '...';
-  }
-
-  // Render, upload, and return { id, url, imageUrl }. Cached per format on the spec.
-  function createShareLink(spec, format) {
-    format = format || current.format || 'square';
-    spec._links = spec._links || {};
-    if (spec._links[format]) {
-      spec.shareUrl = spec._links[format].url;
-      return Promise.resolve(spec._links[format]);
-    }
-    var F = FORMATS[format] || FORMATS.square;
-    return renderToBlob(spec, format).then(blobToBase64).then(function (b64) {
-      return fetch(apiBase() + '/api/share', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: spec.type || 'daily',
-          title: spec.title || spec.kicker || 'A Cosmic Daily reading',
-          description: specDescription(spec),
-          voice: resolveVoice(spec.voice).label,
-          w: F.w, h: F.h,
-          imageBase64: b64
-        })
-      });
-    }).then(function (r) {
-      if (!r.ok) throw new Error('share link request failed ' + r.status);
-      return r.json();
-    }).then(function (j) {
-      spec._links[format] = j;
-      spec.shareUrl = j.url;
-      track('share_link_created', { type: spec.type || 'daily', format: format });
-      return j;
-    });
-  }
-
-  function ensureLink() {
-    if (!current.spec) return Promise.reject(new Error('no spec'));
-    return createShareLink(current.spec, current.format);
-  }
-
-  function openIntent(url) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
-
-  function netShare(network) {
-    return ensureLink().then(function (j) {
-      var u = encodeURIComponent(j.url);
-      var t = encodeURIComponent(current.spec.shareTitle || current.spec.title || 'A Cosmic Daily reading');
-      var map = {
-        x: 'https://twitter.com/intent/tweet?text=' + t + '&url=' + u,
-        linkedin: 'https://www.linkedin.com/sharing/share-offsite/?url=' + u,
-        facebook: 'https://www.facebook.com/sharer/sharer.php?u=' + u,
-        whatsapp: 'https://wa.me/?text=' + t + '%20' + u
-      };
-      track('share_network', { network: network });
-      if (map[network]) openIntent(map[network]);
-    });
-  }
-
-  function copyLink() {
-    return ensureLink().then(function (j) {
-      track('share_copy_link', {});
-      if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(j.url);
-      return Promise.resolve();
-    });
-  }
-
-  /* ----------------------------------------------------------------------
    * Expose
    * -------------------------------------------------------------------- */
   window.CDPShare = {
@@ -641,13 +536,6 @@
     copyTextSpec: copyText,
     open: open,
     close: close,
-    setFormat: setFormat,
-    createShareLink: createShareLink,
-    ensureLink: ensureLink,
-    copyLink: copyLink,
-    toX: function () { return netShare('x'); },
-    toLinkedIn: function () { return netShare('linkedin'); },
-    toFacebook: function () { return netShare('facebook'); },
-    toWhatsApp: function () { return netShare('whatsapp'); }
+    setFormat: setFormat
   };
 })();
