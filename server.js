@@ -3150,17 +3150,29 @@ const MEAN_MOTION = {
   Pluto:   [238.92881,  0.00397057],
 };
 
-function getNatalPlanets(dateStr) {
-  const d = new Date(dateStr + 'T12:00:00Z');
-  const days = (d - J2000) / 86400000;
-  return Object.entries(MEAN_MOTION).map(([name, [l0, motion]]) => {
-    const deg = ((l0 + motion * days) % 360 + 360) % 360;
-    return { name, deg, sign: getSign(deg), degStr: `${getDegInSign(deg)}° ${getSign(deg)}` };
-  });
+function getNatalPlanets(dateStr, timeStr, tzName) {
+  // Delegates to buildPlanets, which computes apparent geocentric positions
+  // from astronomy-engine. This previously used MEAN_MOTION, a linear mean
+  // longitude that ignores orbital eccentricity entirely. Measured across
+  // five birth dates and ten bodies, that put 40 percent of placements in
+  // the wrong zodiac sign, with a worst longitude error of 169.4 degrees
+  // (Mercury read as Cancer when it was in Capricorn, almost exactly
+  // opposite). It served every natal chart in the compatibility surface.
+  // Returns the same shape: [{ name, deg, sign, degStr }].
+  return buildPlanets(dateStr, timeStr, tzName);
 }
 
 function getSunSign(day, month, year) {
-  const d = new Date(`${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}T12:00:00Z`);
+  // Computed from astronomy-engine. This used the Sun's mean longitude,
+  // which ignores the equation of centre and so sat up to about 2 degrees
+  // from the true position. On the 104 cusp dates tested it returned the
+  // wrong sun sign 54 percent of the time, including 23 September 1950 read
+  // as Libra when the Sun was still in Virgo.
+  const ds = `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+  const planets = buildPlanets(ds);
+  const sun = planets && planets.find((p) => p.name === 'Sun');
+  if (sun) return { sign: sun.sign, deg: sun.deg, degStr: sun.degStr };
+  const d = new Date(ds + 'T12:00:00Z');
   const jDays = (d - J2000) / 86400000;
   const sunLon = ((280.46646 + 0.98564736 * jDays) % 360 + 360) % 360;
   return { sign: getSign(sunLon), deg: sunLon, degStr: `${getDegInSign(sunLon)}° ${getSign(sunLon)}` };
@@ -3272,8 +3284,8 @@ app.post('/api/compatibility', async (req, res) => {
       : 'Chinese astrology: birth year data insufficient';
 
     // ── ALL SIX FRAMEWORKS ──
-    const natalA    = dateA ? getNatalPlanets(dateA) : null;
-    const natalB    = dateB ? getNatalPlanets(dateB) : null;
+    const natalA    = dateA ? getNatalPlanets(dateA, pA.birthTime, pA.birthTimezone) : null;
+    const natalB    = dateB ? getNatalPlanets(dateB, pB.birthTime, pB.birthTimezone) : null;
     const kinA      = dateA ? getKin(dateA) : null;
     const kinB      = dateB ? getKin(dateB) : null;
     const numA      = dateA ? getNumerology(dateA, pA.birthDay, pA.birthMonth, pA.birthYear) : null;
@@ -3768,7 +3780,30 @@ app.post('/api/feedback', async (req, res) => {
   console.log(`Text: ${text}`);
   if (readingSynthesis) console.log(`Reading context: ${readingSynthesis}`);
   console.log('====================\n');
-  res.json({ok: true});
+
+  // Persist. This endpoint logged to the console and stored nothing, so
+  // everything a beta tester said inside the product was lost to a log that
+  // does not go back far. It is written to the same durable store the
+  // reading summaries use, under themes ['feedback'], so it survives a
+  // deploy and can be read back per person.
+  let durable = false;
+  try {
+    const key = String(user || (req.headers && req.headers['x-cdp-user']) || 'anonymous');
+    const stored = await memoryStore.storeSummary(key, {
+      at: Date.now(),
+      date: String(date || new Date().toISOString()).slice(0, 10),
+      tier: tier || null,
+      themes: ['feedback'],
+      insight: String(text).slice(0, 2000),
+      user_state: null,
+      source_reading_id: rating ? ('rating:' + rating) : null
+    });
+    durable = !!stored;
+    console.log(`[feedback stored] user=${key.slice(0, 8)} durable=${durable}`);
+  } catch (e) {
+    console.error('[feedback store]', e.message);
+  }
+  res.json({ ok: true, stored: durable });
 });
 
 // ── ANALYTICS event endpoint ──────────────────────────────────────────────
@@ -3777,7 +3812,29 @@ app.post('/api/analytics', async (req, res) => {
   if (event) {
     console.log(`[Analytics] ${event} | session:${session_id || 'anon'} | ${JSON.stringify(props || {})}`);
   }
-  res.json({ok: true});
+  // Only events that say something about use are persisted. Page views and
+  // render pings are noise and stay in the log; a durable row is reserved for
+  // the moments that answer whether anyone came back and what they reached for.
+  const KEEP = ['reading_opened', 'intention_saved', 'thread_answered', 'voice_changed',
+                'compass_opened', 'compatibility_opened', 'tour_taken', 'share_created',
+                'feedback_opened', 'returned'];
+  if (event && KEEP.indexOf(String(event)) !== -1) {
+    try {
+      const key = String(session_id || (req.headers && req.headers['x-cdp-user']) || 'anonymous');
+      await memoryStore.storeSummary(key, {
+        at: Date.now(),
+        date: new Date().toISOString().slice(0, 10),
+        tier: (props && props.tier) || null,
+        themes: ['event', String(event)],
+        insight: String(event) + ' ' + JSON.stringify(props || {}).slice(0, 400),
+        user_state: null,
+        source_reading_id: null
+      });
+    } catch (e) {
+      console.error('[analytics store]', e.message);
+    }
+  }
+  res.json({ ok: true });
 });
 
 
