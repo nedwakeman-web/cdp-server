@@ -3,6 +3,7 @@
 const express = require('express');
 const path = require('path');
 const https = require('https');
+const http = require('http');
 const app = express();
 const bestDay = require('./best-day');
 const threeVoice = require('./oracle-three-voice-prompt');
@@ -1060,6 +1061,26 @@ const NUM={
     evening:'Master Evening, review the architecture of your long-term vision.'},
 };
 
+// Personal numerology, one implementation for every surface.
+//
+// The profile and compatibility pages compute Life Path by reducing the birth
+// month, day and year separately and then reducing their sum; Personal Year,
+// Month and Day come from the shared coordinates-core module, which is also
+// what those pages call. This function used to add the raw day and month to
+// the digit sum of the year instead. The single digit always agreed, but the
+// master numbers did not: a page could show Life Path 8 and Personal Year 22
+// while the reading for the same person was told 44 and 4. Readings, the
+// compatibility reading and the Oracle now state what the pages show.
+function personalNumbers(bYear, bMonth, bDay, dateStr) {
+  const y = Number(bYear), m = Number(bMonth), d = Number(bDay);
+  if (!(y > 0 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+  const digits = (n) => String(Math.abs(Math.trunc(n))).split('').reduce((a, b) => a + parseInt(b, 10), 0);
+  const lp = reduce(reduce(m) + reduce(d) + reduce(digits(y)));
+  const birthIso = String(y).padStart(4, '0') + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  const pn = _coordinatesCore.personalNumerology(birthIso, String(dateStr).slice(0, 10));
+  return { lp, py: pn.personalYear.value, pm: pn.personalMonth.value, pd: pn.personalDay.value };
+}
+
 function getNumerology(dateStr,bDay,bMonth,bYear){
   const[y,m,d]=dateStr.split('-').map(Number);
   const udRaw=m+d+String(y).split('').reduce((a,b)=>a+parseInt(b),0);
@@ -1069,10 +1090,9 @@ function getNumerology(dateStr,bDay,bMonth,bYear){
   const yEn=reduce(yRaw);
   let lp=null,py=null,pm=null,pd=null;
   if(bDay&&bMonth&&bYear){
-    lp=reduce(bDay+bMonth+String(bYear).split('').reduce((a,b)=>a+parseInt(b),0));
-    py=reduce(bDay+bMonth+yRaw);
-    pm=reduce(py+m);
-    pd=reduce(pm+d);
+    let pn=null;
+    try { pn=personalNumbers(bYear,bMonth,bDay,dateStr); } catch(_e) { pn=null; }
+    if(pn){ lp=pn.lp; py=pn.py; pm=pn.pm; pd=pn.pd; }
   }
   // Three energies: morning=Personal Day (or UD if no birth), afternoon=Personal Month (or mEn), evening=Personal Year (or yEn)
   const morningNum = pd||ud;
@@ -1193,6 +1213,22 @@ function attachmentReflectionNote(count) {
 // ══════════════════════════════════════════════════════════════════
 // THE FIX: STREAMING API CALL
 // ══════════════════════════════════════════════════════════════════
+// Test hook. With CDP_TEST_MODEL_URL set to a plain http address on this
+// machine, model calls go to a local stand-in, so a whole request path can be
+// exercised end to end without spending anything. Only 127.0.0.1 and localhost
+// are accepted, so a mistaken setting can never send the API key off the box.
+function _testModelTarget() {
+  const raw = process.env.CDP_TEST_MODEL_URL;
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:') return null;
+    if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return null;
+    return { hostname: u.hostname, port: Number(u.port) || 80 };
+  } catch (_e) { return null; }
+}
+if (_testModelTarget()) console.warn('[TEST] model calls are going to a local stand-in, not to Anthropic');
+
 function callAPI(model, maxTok, sys, user, hardCapMs) {
   // hardCapMs (optional): per-call ceiling for total stream time.
   // Defaults to 180000 (matches v22h behaviour). Orchestrator passes 90000
@@ -1209,9 +1245,10 @@ function callAPI(model, maxTok, sys, user, hardCapMs) {
     });
 
     let resolved = false;
-    const req = https.request({
-      hostname: 'api.anthropic.com',
-      port: 443,
+    const _standIn = _testModelTarget();
+    const req = (_standIn ? http : https).request({
+      hostname: _standIn ? _standIn.hostname : 'api.anthropic.com',
+      port: _standIn ? _standIn.port : 443,
       path: '/v1/messages',
       method: 'POST',
       headers: {
@@ -2205,6 +2242,7 @@ app.post('/api/reading/start', async (req, res) => {
       // have birth date; tolerate absence gracefully (orchestrator falls
       // back to Sun-sign-only natal anchor from birth date).
       let natalPlanets = null;
+      let natalSummaryText = null;
       try {
         if (profile?.birthDay && profile?.birthMonth && profile?.birthYear) {
           const bIso = `${profile.birthYear}-${String(profile.birthMonth).padStart(2,'0')}-${String(profile.birthDay).padStart(2,'0')}`;
@@ -2212,6 +2250,23 @@ app.post('/api/reading/start', async (req, res) => {
           // With both, the chart is cast for the true moment; with a time and
           // no zone the time is read as UT; with neither, noon UT.
           natalPlanets = buildPlanets(bIso, profile.birthTime, profile.birthTimezone);
+          // What may be said about the natal chart, and what may not. A sign
+          // that depends on an unknown birth moment is named as unsettled, and
+          // the rising sign and houses, which are not cast, are ruled out.
+          try {
+            const cast = askCastBodies(bIso, profile.birthTime, askValidZone(profile.birthTimezone) ? profile.birthTimezone : null);
+            if (cast && cast.bodies.length) {
+              const say = (name) => {
+                const b = cast.bodies.find((x) => x.name === name);
+                if (!b) return '';
+                if (b.signs.length === 1) return 'natal ' + name + ' in ' + b.signs[0];
+                return 'natal ' + name + ' in ' + b.signs.join(' or ') + ' (not settled without '
+                  + (cast.hasTime ? 'the time zone of birth' : 'a birth time') + ', so do not state it as fact)';
+              };
+              const bits = [say('Sun'), say('Moon')].filter(Boolean);
+              if (bits.length) natalSummaryText = bits.join(', ') + '. The rising sign and houses have not been cast: do not name or imply them';
+            }
+          } catch (_e) { natalSummaryText = null; }
         }
       } catch (e) { /* non-fatal; orchestrator falls back */ }
 
@@ -2232,6 +2287,7 @@ app.post('/api/reading/start', async (req, res) => {
         recentHistory: continuityHistory,
         yesterdayIntention,
         natalPlanets,
+        natalSummary: natalSummaryText,
         threads: buildBthreads
       });
 
@@ -2636,6 +2692,235 @@ app.post('/api/cosmic', (req, res) => {
   } catch(e) { res.status(500).json({error: e.message}); }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// ASK THE ORACLE: what was cast, and for whom
+//
+// The Ask route used to receive a question and one profile, and to hand the
+// model a line of birth details with nothing computed. Two things followed.
+// Asked from the compatibility page it knew the second person by name only,
+// so it asked for birth data the app already held. And with no chart in front
+// of it, it filled the space from memory: a rising sign, a planet "in your
+// fourth house", none of which CDP calculates. Everything the Oracle may state
+// as a chart fact is now cast here, by the same engine the readings use, for
+// every person the question is about, and the model is told that is all.
+// ═══════════════════════════════════════════════════════════════════════
+const ASK_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'];
+
+function askClean(v, max) {
+  return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max || 240).replace(/[.\s]+$/, '');
+}
+
+function askJoin(v, max) {
+  if (Array.isArray(v)) return askClean(v.filter(Boolean).join(', '), max);
+  if (v && typeof v === 'object') {
+    return askClean(Object.entries(v).map(([k, x]) => k + ': ' + (Array.isArray(x) ? x.join(', ') : x)).join('; '), max);
+  }
+  return askClean(v, max);
+}
+
+function askIsoBirth(p) {
+  if (!p) return null;
+  const y = Number(p.birthYear), m = Number(p.birthMonth), d = Number(p.birthDay);
+  if (!(y >= 1850 && y <= 2150 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+  const iso = y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  const chk = new Date(iso + 'T12:00:00Z');
+  if (isNaN(chk.getTime()) || chk.getUTCDate() !== d) return null;
+  return iso;
+}
+
+function askValidZone(tz) {
+  if (!tz || typeof tz !== 'string') return false;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch (_e) { return false; }
+}
+
+// The signs each body could occupy, given what is known about the moment of
+// birth. A time with a zone is exact. A time with no zone could sit up to 14
+// hours either side of the clock reading. No time at all leaves the whole
+// local day open. Over a day or two each longitude moves one way, so the ends
+// and middle of the window find every sign in it.
+function askCastBodies(ds, timeStr, tz) {
+  const base = _instantFor(ds, timeStr, tz);
+  if (!base || isNaN(base.getTime()) || !_astro) return null;
+  const hasTime = /^\s*\d{1,2}:\d{2}/.test(String(timeStr || ''));
+  const exact = hasTime && !!tz;
+  const H = 3600000;
+  const offsets = exact ? [0] : (hasTime ? [-14, -7, 0, 6, 12] : [-26, -13, 0, 12, 24]);
+  const lonAt = (body, t) => {
+    const e = _astro.Ecliptic(_astro.GeoVector(body, new Date(t), true));
+    return ((e.elon % 360) + 360) % 360;
+  };
+  const bodies = [];
+  for (const body of PLANETS) {
+    try {
+      const signs = [];
+      for (const o of offsets) {
+        const sg = getSign(lonAt(body, base.getTime() + o * H));
+        if (signs.indexOf(sg) < 0) signs.push(sg);
+      }
+      bodies.push({ name: body, deg: lonAt(body, base.getTime()), signs });
+    } catch (_e) { /* a body that cannot be placed is left out, never guessed */ }
+  }
+  return { exact, hasTime, bodies };
+}
+
+// One person, as plain lines for the prompt: what was cast, what was not, and
+// the life context the app holds for them. Where the page shows a Life Path or
+// Personal Year, that value is used, so the answer and the page agree.
+function castPersonForAsk(raw, todayIso) {
+  const p = normaliseProfileFields(raw) || {};
+  const shown = (raw && raw.shown && typeof raw.shown === 'object') ? raw.shown : {};
+  const name = askClean(p.nickname || p.name, 60) || 'This person';
+  const first = name.split(' ')[0];
+  const lines = [];
+  const ds = askIsoBirth(p);
+  let natal = null;
+  let moonExact = false;
+  if (ds) {
+    const y = Number(ds.slice(0, 4)), m = Number(ds.slice(5, 7)), d = Number(ds.slice(8, 10));
+    const tm = /^\s*(\d{1,2}):(\d{2})/.exec(String(p.birthTime || ''));
+    const timeTxt = tm ? String(tm[1]).padStart(2, '0') + ':' + tm[2] : '';
+    const place = askClean(p.birthLocation, 80);
+    const zone = askValidZone(p.birthTimezone) ? p.birthTimezone : null;
+    lines.push('Born ' + d + ' ' + ASK_MONTH_NAMES[m - 1] + ' ' + y
+      + (timeTxt ? ' at ' + timeTxt : '') + (place ? ', ' + place : '') + '.');
+    let cast = null;
+    try { cast = askCastBodies(ds, timeTxt || null, zone); } catch (_e) { cast = null; }
+    if (cast && cast.bodies.length) {
+      natal = cast.bodies.map((b) => ({
+        name: b.name, deg: b.deg, sign: getSign(b.deg),
+        degStr: getDegInSign(b.deg) + '\u00b0 ' + getSign(b.deg),
+      }));
+      const settled = cast.bodies.filter((b) => b.signs.length === 1);
+      const open = cast.bodies.filter((b) => b.signs.length > 1);
+      if (settled.length) {
+        lines.push('Placements cast: ' + settled.map((b) => b.name + ' in ' + b.signs[0]).join(', ') + '.');
+      }
+      for (const b of open) {
+        lines.push(b.name + ' sign not settled: ' + b.signs.join(' or ')
+          + ', depending on the exact moment of birth'
+          + (cast.hasTime ? ' (the time zone of birth was not captured)' : ' (no birth time is saved)')
+          + '. Do not state it as fact.');
+      }
+      moonExact = !!cast.exact;
+    }
+    let kinFull = '';
+    try { const k = getKin(ds); kinFull = (k && k.full) ? String(k.full) : ''; } catch (_e) { kinFull = ''; }
+    const kinTxt = kinFull || askClean(shown.birthKin, 60);
+    if (kinTxt) lines.push('Dreamspell birth Kin (Arguelles 1987, a modern system): ' + kinTxt + '.');
+    let lp = askClean(shown.lifePath, 24);
+    let py = askClean(shown.personalYear, 24);
+    if (!lp || !py) {
+      try {
+        const num = getNumerology(todayIso, d, m, y);
+        if (!lp && num && num.lp) lp = String(num.lp);
+        if (!py && num && num.py) py = String(num.py);
+      } catch (_e) { /* numerology is optional here */ }
+    }
+    const numBits = [];
+    if (lp) numBits.push('Life Path ' + lp);
+    if (py) numBits.push('Personal Year ' + py);
+    const pm = askClean(shown.personalMonth, 24);
+    const pd = askClean(shown.personalDay, 24);
+    if (pm) numBits.push('Personal Month ' + pm);
+    if (pd) numBits.push('Personal Day ' + pd);
+    if (numBits.length) lines.push('Numerology: ' + numBits.join(', ') + '.');
+    let phase = askClean(shown.natalMoon, 40);
+    if (!phase) {
+      try { const ph = getNatalMoonPhase(ds); phase = (ph && ph.phase) ? String(ph.phase) : ''; } catch (_e) { phase = ''; }
+    }
+    if (phase) lines.push('Moon phase at birth: ' + phase + '.');
+    lines.push('Not cast: rising sign (Ascendant), houses, house cusps.');
+  } else {
+    lines.push('No birth date is saved for ' + first + ', so no chart has been cast.');
+  }
+  const ctx = [
+    ['Relationship to the reader', p.relationship],
+    ['Roles', p.roles],
+    ['Active chapters', p.active_threads],
+    ['Current intentions', p.intentions],
+    ['Key people', p.relationships],
+    ['Personal context', p.context],
+    ['Lives in', p.location],
+  ];
+  for (const pair of ctx) {
+    const v = askJoin(pair[1], 320);
+    if (v) lines.push(pair[0] + ': ' + v + '.');
+  }
+  return { name, first, hasBirth: !!ds, natal, moonExact, text: lines.join('\n') };
+}
+
+// The closest contacts between two cast charts. The Moon moves about half a
+// degree an hour, so it is used only where the birth moment is exact.
+function castPairForAsk(A, B) {
+  if (!A || !B || !A.natal || !B.natal) return '';
+  const keep = (person) => (person.moonExact ? person.natal : person.natal.filter((x) => x.name !== 'Moon'));
+  let aspects = [];
+  try { aspects = getSynastryAspects(keep(A), keep(B)) || []; } catch (_e) { aspects = []; }
+  if (!aspects.length) return '';
+  const top = aspects.slice().sort((x, y) => (y.str || 0) - (x.str || 0)).slice(0, 6);
+  return 'Closest contacts between the two charts (computed; the Moon is left out wherever the birth moment is not exact):\n'
+    + top.map((a) => a.pA + ' (' + A.first + ') ' + a.aspect + ' ' + a.pB + ' (' + B.first + '), orb ' + a.orb + ' degrees').join('\n');
+}
+
+function askTodayLine(todayIso) {
+  const bits = [];
+  try { const mo = getMoon(todayIso); if (mo && mo.phase) bits.push('Moon ' + mo.phase); } catch (_e) { /* optional */ }
+  try { const k = getKin(todayIso); if (k && k.full) bits.push('Dreamspell ' + k.full); } catch (_e) { /* optional */ }
+  try { const n = getNumerology(todayIso); if (n && n.ud) bits.push('Universal Day ' + n.ud); } catch (_e) { /* optional */ }
+  const y = Number(todayIso.slice(0, 4)), m = Number(todayIso.slice(5, 7)), d = Number(todayIso.slice(8, 10));
+  return 'Today, ' + d + ' ' + ASK_MONTH_NAMES[m - 1] + ' ' + y + (bits.length ? ': ' + bits.join('; ') + '.' : '.');
+}
+
+// Everything the Ask route casts for one request. `people` is what the client
+// sent for a question about two lives; with none, the asker's own profile is
+// cast, so a single person's question is answered from computed facts too.
+function buildAskCast(body) {
+  const b = body || {};
+  const todayIso = (typeof b.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.date))
+    ? b.date : new Date().toISOString().slice(0, 10);
+  const sent = Array.isArray(b.people) ? b.people.filter((x) => x && typeof x === 'object').slice(0, 2) : [];
+  let people = [];
+  if (sent.length) {
+    people = sent.map((x) => castPersonForAsk(x, todayIso));
+  } else if (b.profile && typeof b.profile === 'object') {
+    const own = Object.assign({}, b.profile);
+    if (!own.shown && b.shown && typeof b.shown === 'object') own.shown = b.shown;
+    people = [castPersonForAsk(own, todayIso)];
+  }
+  const cross = people.length === 2 ? castPairForAsk(people[0], people[1]) : '';
+  const parts = ['CAST (computed by CDP for this request; the only chart facts you may state)', askTodayLine(todayIso)];
+  for (const c of people) parts.push(c.name + '\n' + c.text);
+  if (cross) parts.push(cross);
+  return { todayIso, people, cross, text: parts.join('\n\n') };
+}
+
+const ASK_CAST_RULES = `
+
+WHAT HAS BEEN CAST (these rules are binding and override anything above that conflicts with them):
+- The CAST section of the message lists every chart fact you may state, for each person this question concerns. CDP computed it for this request. State no chart fact that is not in it.
+- Birth details for each person in the CAST section are already held. Never ask for a birth date, time or place that appears there.
+- The rising sign (Ascendant), houses and house cusps have not been cast for anyone. Do not name, describe or imply them, even where a birth time and place are given.
+- Where the CAST section says a sign is not settled, do not choose one. Say it is unconfirmed if it matters to the answer.
+- Where it says no birth date is saved for someone, say so in one sentence, then answer from what is known about them. Do not decline the question.
+- If the question is about someone who does not appear in the CAST section, their details did not come with this question. Say so in one sentence, add that saving them under Profiles and people lets their chart be cast, and answer what can be answered. Never ask for birth details to be typed into this conversation: charts are cast by CDP from saved profiles, not worked out in conversation.
+- Give Life Path, Personal Year and Kin exactly as written there. They match what the reader sees on the page.
+- Do not assume anyone's gender. Use their name, or "they".
+- Astrology, numerology and Dreamspell are symbolic systems. Speak of them as readings of a pattern, not as causes of events.
+- Plain sentences only. No em dashes, no en dashes, no bullet points, no headings, no bold.`;
+
+// House style on the way out, whatever the model wrote. A dash between words
+// becomes a comma, a dash between numbers becomes "to", and the space the
+// dash leaves in front of a comma is closed.
+function askScrub(text) {
+  return String(text == null ? '' : text)
+    .replace(/(\d)[ \t]*[\u2013\u2014][ \t]*(\d)/g, '$1 to $2')
+    .replace(/[ \t]*[\u2014\u2013][ \t]*/g, ', ')
+    .replace(/[ \t]+([,.;:])/g, '$1')
+    .replace(/,[ \t]*,/g, ',')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 app.post('/api/ask', async (req, res) => {
   const {question, context, profile, readingData, systemPrompt} = req.body;
   if (!question) return res.status(400).json({error: 'No question'});
@@ -2658,14 +2943,20 @@ app.post('/api/ask', async (req, res) => {
 YOUR VOICE: The best Jungian analyst meets the Swiss Ephemeris. Precise. Personal. Grounded. Emotionally intelligent.
 
 RULES:
-- Address ${firstName} by name throughout.
+- Address ${firstName} by name, sparingly.
 - Speak directly from the cosmic data provided. Never invent planetary positions.
 - 4-6 sentences of depth. No bullet points. No lists.
 - End with one precise question for ${firstName} to sit with, the one that, if answered honestly, would move something.
 - Reference their specific personal context, projects, and relationships where relevant and by name.
 - Dreamspell always labelled as Argüelles (1987) modern system, distinct from ancient K'iche' tradition.
 - Draw on: Tarnas (2006), Greene (1976), Hand (2002), Brady (1999), Drayer (2002) where relevant.
-- If the full reading has not yet completed, respond from the raw cosmic data provided. Never say you don't have enough information.`;
+- Respond from the CAST data in the message. Where something is not there, say so in a sentence and carry on.`;
+
+    // Cast everyone this question is about before anything is said to the model.
+    const askCast = buildAskCast(req.body);
+    // The asker's own life context already sits in their CAST entry when they
+    // are one of the people cast, so it is not repeated here.
+    const askerIsCast = askCast.people.some((c) => c.first.toLowerCase() === String(firstName).toLowerCase());
 
     const fullContext = [
       context ? `Today's reading context: ${context}` : '',
@@ -2673,20 +2964,22 @@ RULES:
       readingData?.shadow_work ? `Shadow work: ${readingData.shadow_work}` : '',
       readingData?.astrology?.main_transit_headline ? `Main transit: ${readingData.astrology.main_transit_headline}` : '',
       readingData?.numerology?.headline ? `Numerology: ${readingData.numerology.headline}` : '',
-      p.context ? `Personal context: ${p.context}` : '',
-      rolesCtx, threadsCtx,
+      (!askerIsCast && p.context) ? `Personal context: ${p.context}` : '',
+      askerIsCast ? '' : rolesCtx, askerIsCast ? '' : threadsCtx,
       buildingCtx, chapterCtx, focusCtx,
-      p.birthDay ? `Born: ${p.birthDay}/${p.birthMonth}/${p.birthYear}${p.birthTime ? ' at ' + p.birthTime : ''}${p.birthLocation ? ' in ' + p.birthLocation : ''}` : '',
+      askCast.text,
     ].filter(Boolean).join('\n');
 
     const askAttBlocks = buildAttachmentBlocks(req.body.attachments);
     const sysWithAtt = askAttBlocks.length
-      ? sys + attachmentReflectionNote(askAttBlocks.length)
-      : sys;
+      ? sys + ASK_CAST_RULES + attachmentReflectionNote(askAttBlocks.length)
+      : sys + ASK_CAST_RULES;
     const askText = `${fullContext}\n\nQuestion from ${firstName}: ${question}`;
     const askContent = userContentWith(askText, req.body.attachments);
     const ans = await callAPI('claude-sonnet-4-6', 2500, sysWithAtt, askContent);
-    res.json({answer: ans});
+    console.log('[ask] cast for ' + askCast.people.length + ' person(s), '
+      + askCast.people.filter((c) => c.hasBirth).length + ' with a birth date');
+    res.json({answer: askScrub(ans)});
   } catch(e) {
     console.error('Ask error:', e.message);
     res.status(500).json({error: e.message});
@@ -3303,8 +3596,10 @@ app.post('/api/compatibility', async (req, res) => {
     const natalB    = dateB ? getNatalPlanets(dateB, pB.birthTime, pB.birthTimezone) : null;
     const kinA      = dateA ? getKin(dateA) : null;
     const kinB      = dateB ? getKin(dateB) : null;
-    const numA      = dateA ? getNumerology(dateA, pA.birthDay, pA.birthMonth, pA.birthYear) : null;
-    const numB      = dateB ? getNumerology(dateB, pB.birthDay, pB.birthMonth, pB.birthYear) : null;
+    // Read against today. These were read against each person's own birth
+    // date, which gave the Personal Year of the year they were born.
+    const numA      = dateA ? getNumerology(today, pA.birthDay, pA.birthMonth, pA.birthYear) : null;
+    const numB      = dateB ? getNumerology(today, pB.birthDay, pB.birthMonth, pB.birthYear) : null;
     const moonPhaseA = dateA ? getNatalMoonPhase(dateA) : null;
     const moonPhaseB = dateB ? getNatalMoonPhase(dateB) : null;
 

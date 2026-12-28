@@ -313,8 +313,11 @@ function buildNatalAnchors(profile, planetsForBirth) {
   }
   const s = planetsForBirth.find(p => p.name === 'Sun');
   const m = planetsForBirth.find(p => p.name === 'Moon');
-  if (s) out.sun = signOf(s.lon);
-  if (m) out.moon = signOf(m.lon);
+  // The chart arrives with each longitude under "deg". This read "lon", which
+  // is never set, so every reading was told natal anchors were not available.
+  const lonOf = (b) => (b && typeof b.deg === 'number') ? b.deg : (b && typeof b.lon === 'number' ? b.lon : null);
+  if (lonOf(s) !== null) out.sun = signOf(lonOf(s));
+  if (lonOf(m) !== null) out.moon = signOf(lonOf(m));
   if (out.sun || out.moon) {
     out.summary = [
       out.sun ? `natal Sun in ${out.sun}` : null,
@@ -424,7 +427,7 @@ function normaliseThreads(rawThreads, dateStr) {
 
 function buildSharedContext({ profile, dateStr, planets, moon, kin, num, aspects,
                               weekAhead, recentHistory, yesterdayIntention,
-                              natalPlanets, threads }) {
+                              natalPlanets, threads, natalSummary }) {
   const p = profile || {};
   const firstName = p.nickname || (p.name ? p.name.split(' ')[0] : 'you');
 
@@ -442,6 +445,19 @@ function buildSharedContext({ profile, dateStr, planets, moon, kin, num, aspects
 
   const natal = buildNatalAnchors(p, natalPlanets);
 
+  // The life the profile holds: roles, the people who matter, standing
+  // intentions, where they live. Neither the client nor this context carried
+  // them, so every section wrote to a first name and a birth date.
+  const asText = (v) => Array.isArray(v) ? v.filter(Boolean).join(', ')
+    : (v && typeof v === 'object') ? Object.entries(v).map(([k, x]) => k + ': ' + (Array.isArray(x) ? x.join(', ') : x)).join('; ')
+    : (typeof v === 'string' ? v.trim() : '');
+  const lifeBits = [];
+  const lifeRoles = asText(p.roles); if (lifeRoles) lifeBits.push('Roles: ' + lifeRoles);
+  const lifePeople = asText(p.relationships); if (lifePeople) lifeBits.push('People who matter to them: ' + lifePeople);
+  const lifeStanding = asText(p.intentions); if (lifeStanding) lifeBits.push('Standing intentions: ' + lifeStanding);
+  const lifeWhere = asText(p.location); if (lifeWhere) lifeBits.push('Lives in: ' + lifeWhere);
+  const lifeContext = lifeBits.join('. ').replace(/\s+/g, ' ').slice(0, 700);
+
   const intention = (p.intention && typeof p.intention === 'string') ? p.intention.trim() : null;
   const yesterdayThread = (yesterdayIntention && typeof yesterdayIntention === 'string')
                           ? yesterdayIntention.trim() : null;
@@ -454,26 +470,31 @@ function buildSharedContext({ profile, dateStr, planets, moon, kin, num, aspects
   const tracksCycle = (p.tracksCycle === true) && p.cyclePhase;
   const cyclePhase = tracksCycle ? p.cyclePhase : null;
 
-  const isMasterDay = num && num.udM && num.udM.n && [11,22,33,44].indexOf(num.udM.n) >= 0;
+  // udM is the meaning of the number, not the number. Testing its name against
+  // 11, 22, 33 and 44 was never true, so a master day was never flagged.
+  const isMasterDay = !!(num && [11, 22, 33, 44].indexOf(Number(num.ud)) >= 0);
   const isGAP = !!(kin && kin.isGAP);
 
   return {
     firstName,
     dateStr,
     profileContext: ctx,
+    lifeContext,
     namedThreads,
     todaysThreads,
     intention,
     yesterdayThread,
     historySummary,
-    natalSummary: natal.summary,
+    natalSummary: (typeof natalSummary === 'string' && natalSummary.trim()) ? natalSummary.trim() : natal.summary,
     natalSun: natal.sun,
     natalMoon: natal.moon,
     moonPhase: moon ? moon.phase : '',
     moonNote,
-    daysSinceNew: moon ? moon.daysSinceNew : null,
+    // The moon object carries the day of the cycle as "cycle".
+    daysSinceNew: moon ? (moon.daysSinceNew != null ? moon.daysSinceNew : (moon.cycle != null ? moon.cycle : null)) : null,
     universalDay: num ? num.ud : null,
-    universalDayMaster: num && num.udM ? num.udM.n : null,
+    universalDayMaster: (num && isMasterDay) ? num.ud : null,
+    universalDayName: num && num.udM ? num.udM.n : null,
     personalDay: num ? (num.pd || num.ud) : null,
     personalYear: num ? num.py : null,
     lifePath: num ? num.lp : null,
@@ -659,14 +680,18 @@ JSON schema:
     threadsLine = '\nNo named threads supplied. Compose from the day\u2019s coordinates and the user\u2019s profile context.';
   }
 
-  const user = `Person: ${sharedContext.firstName}${sharedContext.profileContext ? '. Context: ' + sharedContext.profileContext : ''}.
+  const lifeLine = sharedContext.lifeContext
+    ? `\nTheir life, from their profile: ${sharedContext.lifeContext}. Speak to this life where the day actually meets it. Do not list it back to them.`
+    : '';
+
+  const user = `Person: ${sharedContext.firstName}${sharedContext.profileContext ? '. Context: ' + sharedContext.profileContext : ''}.${lifeLine}
 Date: ${sharedContext.dateStr}.
 
 Today's coordinates across the four frameworks:
-- Numerology: Universal Day ${sharedContext.universalDay}${sharedContext.universalDayMaster ? ' (master ' + sharedContext.universalDayMaster + ')' : ''}, Personal Day ${sharedContext.personalDay}, Personal Year ${sharedContext.personalYear}, Life Path ${sharedContext.lifePath}.${masterLine}
-- Lunar: ${sharedContext.moonPhase}, day ${sharedContext.daysSinceNew} of cycle. ${sharedContext.moonNote}
+- Numerology: Universal Day ${sharedContext.universalDay}${sharedContext.universalDayName ? ' (' + sharedContext.universalDayName + ')' : ''}${sharedContext.isMasterDay ? ', a master number' : ''}, Personal Day ${sharedContext.personalDay}, Personal Year ${sharedContext.personalYear}, Life Path ${sharedContext.lifePath}.${masterLine}
+- Lunar: ${sharedContext.moonPhase}${sharedContext.daysSinceNew != null ? ', day ' + sharedContext.daysSinceNew + ' of the cycle' : ''}. ${sharedContext.moonNote}
 - Dreamspell: ${sharedContext.kinFull || ('Kin ' + sharedContext.kinNumber)}.${gapLine}
-- Body: interoception, circadian state.${cycleLine}${natalLine}${intentionLine}${yesterdayLine}${historyLine}${threadsLine}
+- Body: interoception, circadian state.${masterLine}${cycleLine}${natalLine}${intentionLine}${yesterdayLine}${historyLine}${threadsLine}
 
 Available bibliography references for this section (use 3-6):
 ${refBlock || '  (no specific references; compose from frameworks named above)'}

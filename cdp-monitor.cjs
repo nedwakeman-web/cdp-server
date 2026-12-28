@@ -11,7 +11,7 @@
  *
  * Exit 0 clean, 1 anomalies, 2 could not run.
  *
- * Usage:  node cdp-monitor.cjs [--verbose] [--skip-reading] [--loop]
+ * Usage:  node cdp-monitor.cjs [--verbose] [--skip-reading] [--loop] [--ask]
  */
 
 'use strict';
@@ -26,6 +26,10 @@ const RAW = 'https://raw.githubusercontent.com/nedwakeman-web';
 const CA = '/root/.ccr/ca-bundle.crt';
 const VERBOSE = process.argv.includes('--verbose');
 const SKIP_READING = process.argv.includes('--skip-reading');
+
+// Every person this monitor sends is invented. The file sits in a public
+// repository, so no real birth details belong in it.
+const MONITOR_PROFILE = { dob: '1975-03-14', birthTime: '09:20', birthTimezone: 'Europe/London', name: 'Monitor', readingLang: 'everyday' };
 
 const findings = [];
 const passed = [];
@@ -217,7 +221,7 @@ function checkPersonalLayer() {
   const key = 'monitor-' + Date.now();
   const started = json(post(API + '/api/reading/start', {
     tier: 'seeker', date: iso(new Date()), userKey: key,
-    profile: { dob: '1958-06-15', birthTime: '16:23', name: 'Monitor', readingLang: 'everyday' }
+    profile: MONITOR_PROFILE
   }, 60));
   if (!started || !started.jobId) { fail('reading', 'could not start a reading', JSON.stringify(started).slice(0, 120)); return null; }
   for (let i = 0; i < 14; i++) {
@@ -291,7 +295,7 @@ function checkLoop() {
   // 2. the reading, as reading.ts sends it: no intention field at all
   const started = call('POST', API + '/api/reading/start',
     { tier: 'oracle', date: iso(new Date()),
-      profile: { dob: '1958-06-15', birthTime: '16:23', name: 'Monitor', readingLang: 'everyday' } }, 60);
+      profile: MONITOR_PROFILE }, 60);
   if (!started || !started.jobId) { fail('loop', 'could not start the reading', ''); return; }
   let done = null;
   for (let i = 0; i < 16; i++) {
@@ -318,6 +322,97 @@ function checkLoop() {
   const cites = Array.isArray(nav.citations) ? nav.citations.length : 0;
   if (!cites) fail('loop', 'the navigation section carried no references', '');
   ok('the loop', 'a written line reached the reading: ' + words + ' words, ' + cites + ' references');
+}
+
+// ---------------------------------------------------------------------
+// D3. One numerology. The profile page, the reading and the Oracle must give
+// the same Life Path and Personal Year for the same person.
+//
+// In December 2026 they did not: the server added the raw day and month to
+// the digit sum of the year, the pages reduced each part first. The single
+// digit always agreed and the master numbers did not, for about one birthday
+// in seven. A page showed Life Path 8 while the reading was told 44.
+// Free and instant: /api/daydetail composes nothing.
+// ---------------------------------------------------------------------
+function pageNumbers(by, bm, bd, cy, cm, cd) {
+  const MASTERS = [11, 22, 33, 44];
+  const digitSum = (n) => String(Math.abs(Math.trunc(n))).split('').reduce((a, b) => a + Number(b), 0);
+  const keep = (n) => { let v = n; while (v > 9 && MASTERS.indexOf(v) < 0) v = digitSum(v); return v; };
+  const flat = (n) => { let v = n; while (v > 9) v = digitSum(v); return v; };
+  const lp = keep(keep(bm) + keep(bd) + keep(digitSum(by)));
+  const py = keep(digitSum(bm) + digitSum(bd) + digitSum(cy));
+  const pm = keep(flat(py) + cm);
+  const pd = keep(flat(pm) + cd);
+  return { lp, py, pm, pd };
+}
+
+function checkNumerology() {
+  const today = iso(new Date());
+  const [cy, cm, cd] = today.split('-').map(Number);
+  // invented birthdays, chosen because the old arithmetic got each one wrong
+  const BIRTHDAYS = ['1980-11-02', '1962-06-15', '1991-08-04', '1975-03-14'];
+  let asked = 0, wrong = [];
+  for (const b of BIRTHDAYS) {
+    const r = json(post(API + '/api/daydetail', { date: today, profile: { dob: b } }, 30));
+    if (!r || !r.num) { fail('numerology', 'the day detail endpoint did not answer', b); return; }
+    asked++;
+    const [by, bm, bd] = b.split('-').map(Number);
+    const want = pageNumbers(by, bm, bd, cy, cm, cd);
+    const got = { lp: r.num.lp, py: r.num.py, pm: r.num.pm, pd: r.num.pd };
+    if (got.lp !== want.lp || got.py !== want.py || got.pm !== want.pm || got.pd !== want.pd) {
+      wrong.push('born ' + b + ': server ' + JSON.stringify(got) + ', pages ' + JSON.stringify(want));
+    }
+  }
+  if (wrong.length) {
+    fail('numerology', 'the server and the pages give different numbers for the same person',
+         wrong.join(' | ') + '. One of them changed. Life Path and Personal Year must come from one place: personalNumbers in server.js, lifePathFor and personalNumerology in the app.');
+  } else ok('one numerology', asked + ' birthdays give the same Life Path and Personal Year on the server as on the pages');
+}
+
+// ---------------------------------------------------------------------
+// D4. A question about two people, sent the way the compatibility page
+// sends it.
+//
+// In December 2026 the page showed the second person's birth details and
+// the Oracle asked for them: the question went out with one profile, and
+// the server gave the model nothing it had computed, so the answer also
+// described a rising sign and houses that CDP does not cast. Every
+// component test passed. One short answer per run.
+// ---------------------------------------------------------------------
+function checkAskPair() {
+  const today = iso(new Date());
+  const alex = { name: 'Alex Morgan', birthDate: '1975-03-14', birthTime: '09:20', birthPlace: 'Leeds, United Kingdom',
+    birthTimezone: 'Europe/London', roles: 'Teacher, parent', context: 'Rebuilding after a move',
+    shown: { lifePath: '3', sun: 'Pisces' } };
+  const jordan = { name: 'Jordan Reyes', birthDate: '1980-11-02', birthTime: '21:45', birthPlace: 'Madrid',
+    relationship: 'Partner', roles: 'Nurse', context: 'Night shifts this winter',
+    shown: { lifePath: '22 (master)', sun: 'Scorpio' } };
+  const body = {
+    question: 'Name the Sun sign and the Life Path of each of us, Alex and Jordan, then say in two sentences what the pairing asks of us.',
+    profile: alex, lens: 'everyday', date: today, people: [alex, jordan]
+  };
+  const r = json(post(API + '/api/ask', body, 120));
+  const a = r && typeof r.answer === 'string' ? r.answer : '';
+  if (!a) { fail('oracle', 'a question about two people got no answer', JSON.stringify(r).slice(0, 160)); return; }
+  const problems = [];
+  if (/(need|share|provide|send|tell me|give me|let me know|could you|can you|what is|what are)[^.?!]{0,90}(birth (data|details|date|time|place)|date of birth|when (was|were) [a-z]+ born)/i.test(a)) {
+    problems.push('it asked for birth details that were sent with the question');
+  }
+  if (!/Pisces/.test(a) || !/Scorpio/.test(a)) problems.push('it did not name both Sun signs that were cast (Pisces and Scorpio)');
+  if (!/\b22\b/.test(a)) problems.push('it did not give the second person the Life Path the page shows (22)');
+  const SIGNS = 'Aries|Taurus|Gemini|Cancer|Leo|Virgo|Libra|Scorpio|Sagittarius|Capricorn|Aquarius|Pisces';
+  const claims = [
+    new RegExp('\\b(' + SIGNS + ')\\s+(rising|ascendant)\\b', 'i'),
+    new RegExp('\\b(ascendant|rising sign)\\s+(is|in|of)\\s+(' + SIGNS + ')\\b', 'i'),
+    /\b(in|into|through)\s+(your|his|her|their|the)\s+(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\d{1,2}(st|nd|rd|th))\s+house\b/i
+  ];
+  for (const re of claims) { const m = a.match(re); if (m) { problems.push('it stated a rising sign or house that CDP does not cast: "' + m[0] + '"'); break; } }
+  if (/[\u2013\u2014]/.test(a)) problems.push('a dash reached the reader');
+  if (/ ,/.test(a)) problems.push('a space was left before a comma');
+  if (problems.length) {
+    fail('oracle', 'a question about two people was not answered from what was cast',
+         problems.join('; ') + '. Answer began: ' + a.slice(0, 200).replace(/\s+/g, ' '));
+  } else ok('a question about two people', 'answered from both charts, ' + a.split(/\s+/).filter(Boolean).length + ' words, nothing asked for and nothing uncast stated');
 }
 
 // ---------------------------------------------------------------------
@@ -426,6 +521,8 @@ function report() {
   if (live) {
     checkMoon();
     checkEphemeris();
+    checkNumerology();
+    if (!SKIP_READING || process.argv.includes('--loop') || process.argv.includes('--ask')) checkAskPair();
     if (!SKIP_READING) {
       const s = checkPersonalLayer();
       if (s) checkReadingInvariants(s);
