@@ -118,6 +118,29 @@ console.log('  claim keys now reachable from what a person writes: ' + reachable
 console.log('  bibliography pointers behind them: ' + pointers);
 check(reachable.size >= 30, 'reach below floor: ' + reachable.size + ' keys');
 
+// ---- 8. the three states: matched, wrote but unmatched, wrote nothing ----
+check(nav.hasPersonInput({}) === false, 'empty context must not count as person input');
+check(nav.hasPersonInput({ profileContext: 'Founder raising a round.' }) === false,
+      'standing profile context alone must not trigger the section');
+check(nav.hasPersonInput({ intention: 'My mother is ill and I do not know how to be with her' }) === true,
+      'a line written today must count as person input');
+check(nav.hasPersonInput({ yesterdayThread: 'the call' }) === true, 'a carried line must count');
+const floor = nav.resolveFloorRefs(bib, 10);
+check(floor.length >= 4, 'the general floor must resolve to references, got ' + floor.length);
+check(nav.selectSituations('My mother is ill and I do not know how to be with her', 3).length === 0,
+      'this line is expected to miss the index, which is what the floor is for');
+console.log('  wrote nothing: section skipped.  wrote, unmatched: ' + floor.length + ' general references');
+
+// ---- 9. the wiring that was missing: projection, today's line, plan filter ----
+const serverSrc = require('fs').readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+check(/reading\.navigation = projectSection\(sm\.navigation/.test(serverSrc),
+      'server.js must project the navigation section where the client reads it');
+check(/async function resolveTodaysIntention/.test(serverSrc) && /resolveTodaysIntention\(readerKey, ds\)/.test(serverSrc),
+      'server.js must attach the line written today to the reading request');
+check(/navigationClaims\.hasPersonInput\(sharedContext\)/.test(orchSrc),
+      'the orchestrator must skip the section when the person wrote nothing');
+console.log('  projection, today line and plan filter are wired: ' + (fails === 0 ? 'ok' : 'see failures'));
+
 console.log('');
 console.log(fails === 0 ? 'PASS' : fails + ' FAILED');
 process.exit(fails === 0 ? 0 : 1);
