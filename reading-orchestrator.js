@@ -210,9 +210,9 @@ discipline of attention quality. Both are valid, neither replaces the other.`
 
 You have been given the references that the practice literature holds for their situation. Use them. Do not restate the numerology, the moon, the Kin or the transits in other words; other sections have done that.
 
-IF NO SITUATION WAS RESOLVED, say so in one sentence and stop. Do not compose a section from nothing, and do not substitute the day's coordinates for what the person did not write. An absent section is correct. A fabricated one is not.
+Speak to the person directly as "you". Use their first name once at most, and never write about them in the third person.
 
-IF A SITUATION WAS RESOLVED, three paragraphs, four to six sentences each.
+Three paragraphs, four to six sentences each, unless the note at the end of these instructions says no indexed situation matched, in which case follow that note.
 
 First: name what they are carrying, in their own terms, without paraphrasing their words back at them mechanically. Say what kind of situation it is, plainly.
 
@@ -541,7 +541,9 @@ function selectCandidateRefs(bibliography, sectionSpec, sharedContext) {
   if (sectionSpec.situationDriven) {
     const situationText = navigationClaims.situationTextFrom(sharedContext);
     const situations = navigationClaims.selectSituations(situationText, 3);
-    const ids = navigationClaims.resolveSituationRefs(bibliography, situations, 14);
+    const ids = situations.length
+      ? navigationClaims.resolveSituationRefs(bibliography, situations, 14)
+      : navigationClaims.resolveFloorRefs(bibliography, 10);
     for (const id of ids) out.add(id);
     return Array.from(out).slice(0, 14);
   }
@@ -783,6 +785,16 @@ function scrubSection(section, externalScrub) {
 async function composeSection({ sectionSpec, sharedContext, bibliography,
                                 callAPIFn, modelMap, scrubFn, jobId }) {
   const t0 = Date.now();
+  if (sectionSpec.situationDriven) {
+    // The section is told whether the index matched what the person wrote, so
+    // it never has to guess from the shape of the reference block.
+    const _sits = navigationClaims.selectSituations(navigationClaims.situationTextFrom(sharedContext), 3);
+    const _note = _sits.length
+      ? '\n\nWHAT THE INDEX MATCHED, strongest first:\n' + _sits.map((x) => '- ' + x.gloss).join('\n') +
+        '\nThe reference block holds the literature for these.'
+      : '\n\nNO INDEXED SITUATION MATCHED what they wrote. The reference block holds general sources on naming a feeling, appraisal and present attention. Respond to what they actually wrote, in two short paragraphs. If none of the sources speaks to it, say so in a sentence and offer one plain observation. Do not force a fit.';
+    sectionSpec = Object.assign({}, sectionSpec, { instruction: sectionSpec.instruction + _note });
+  }
   const candidateRefs = selectCandidateRefs(bibliography, sectionSpec, sharedContext);
   const { sys, user } = buildSectionPrompts(sectionSpec, sharedContext, candidateRefs, bibliography);
   const model = modelMap[sectionSpec.model] || modelMap.haiku;
@@ -844,7 +856,11 @@ async function composeSection({ sectionSpec, sharedContext, bibliography,
 
 async function composeReading({ tier, sharedContext, bibliography, callAPIFn,
                                 modelMap, scrubFn, jobId, onPhase1, onSectionComplete }) {
-  const plan = sectionPlanForTier(tier);
+  // A situation-driven section is composed only when the person has given it
+  // something of their own. With nothing written there is nothing to answer,
+  // so the call is not made and the section is simply absent from the result.
+  const plan = sectionPlanForTier(tier).filter((sec) =>
+    !sec.situationDriven || navigationClaims.hasPersonInput(sharedContext));
   if (plan.length === 0) {
     throw new Error('No section plan for tier: ' + tier);
   }

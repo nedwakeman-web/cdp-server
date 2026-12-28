@@ -238,6 +238,9 @@ function validateClaims(bibliography) {
       if (!cm[k] && missing.indexOf(k) === -1) missing.push(k);
     }
   }
+  for (const k of FLOOR_CLAIMS) {
+    if (!cm[k] && missing.indexOf(k) === -1) missing.push(k);
+  }
   return missing;
 }
 
@@ -349,6 +352,44 @@ function situationTextFrom(sharedContext) {
   return segs;
 }
 
+/**
+ * General sources used when the person wrote something that no indexed
+ * situation matched. The deterministic matcher is narrow on purpose, so
+ * without this floor a real line such as "my mother is ill and I do not know
+ * how to be with her" would get no practice literature at all. The model is
+ * told the match failed and may say that nothing here speaks to it.
+ */
+const FLOOR_CLAIMS = ['present_moment', 'affect_labeling', 'stoic_appraisal',
+                      'cognitive_appraisal', 'daily_reflection'];
+
+/**
+ * True when the person has given the section something of their own to work
+ * from: a line written today, one carried from a previous day, or a thread
+ * dated today. Standing profile context alone does not count. When this is
+ * false the section is not composed at all.
+ */
+function hasPersonInput(sharedContext) {
+  const c = sharedContext || {};
+  if (c.intention && String(c.intention).trim()) return true;
+  if (c.yesterdayThread && String(c.yesterdayThread).trim()) return true;
+  if (c.yesterdayIntention && String(c.yesterdayIntention).trim()) return true;
+  if (Array.isArray(c.todaysThreads) && c.todaysThreads.length) return true;
+  return false;
+}
+
+/** Entry ids for the general floor, in claim order, capped. */
+function resolveFloorRefs(bibliography, cap) {
+  const cm = (bibliography && bibliography.claim_to_entries) || {};
+  const entries = indexEntries(bibliography);
+  const out = []; const seen = new Set();
+  for (const k of FLOOR_CLAIMS) {
+    for (const id of (cm[k] || [])) {
+      if (!seen.has(id) && entries[id]) { seen.add(id); out.push(id); }
+    }
+  }
+  return out.slice(0, typeof cap === 'number' ? cap : 10);
+}
+
 /** The gloss table, for the section prompt. */
 function glossTable() {
   return SITUATIONS.map((s) => '  ' + s.key + ': ' + s.gloss).join('\n');
@@ -356,6 +397,9 @@ function glossTable() {
 
 module.exports = {
   SITUATIONS,
+  FLOOR_CLAIMS,
+  hasPersonInput,
+  resolveFloorRefs,
   indexEntries,
   COUNTERWEIGHT_FOR,
   validateClaims,

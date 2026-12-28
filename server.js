@@ -2098,7 +2098,7 @@ function isJobStillValid(jobId) {
 
 // ── START BACKGROUND READING ──
 app.post('/api/reading/start', async (req, res) => {
-  const profile = normaliseProfileFields(req.body.profile);
+  let profile = normaliseProfileFields(req.body.profile);
   const {date, tier, user_id, recentHistory, threads} = req.body;
   const ds = date || new Date().toISOString().slice(0, 10);
   const jobId = newJobId();
@@ -2127,6 +2127,17 @@ app.post('/api/reading/start', async (req, res) => {
     ? recentHistory
     : await loadContinuityHistory(readerKey, 3);
   yesterdayIntention = await resolveCarriedIntention(readerKey, ds, yesterdayIntention);
+  // Today's own line, so the reading answers what was written this morning
+  // and not only what was written yesterday.
+  try {
+    if (!(profile && profile.intention)) {
+      const _todays = await resolveTodaysIntention(readerKey, ds);
+      if (_todays) {
+        profile = Object.assign({}, profile || {}, { intention: _todays });
+        console.log('[continuity] today intention attached user=' + String(readerKey).slice(0, 8));
+      }
+    }
+  } catch (_e) { /* never load bearing */ }
   if (continuityHistory.length || yesterdayIntention) {
     try {
       const _chars = continuityHistory.reduce((a, h) => a + String(h.summary || '').length, 0);
@@ -2497,6 +2508,10 @@ app.post('/api/reading/start', async (req, res) => {
       // the Oracle-tier render can surface them as their own panels.
       reading.depth_synthesis = projectSection(sm.depth_synthesis, 'How the frameworks converge today');
       reading.natal_integration = projectSection(sm.natal_integration, 'Today against your natal chart');
+      // The practice layer. It was composed into sectionMap and never projected,
+      // and the client renders only these projected keys, so it was paid for on
+      // every reading and shown on none. Null when the person wrote nothing.
+      reading.navigation = projectSection(sm.navigation, 'What this asks of you');
 
       // Three-energies block for the numerology three-square legacy render
       // (Day / Day+Month / Full-date integrated with personal year).
@@ -4457,6 +4472,37 @@ async function loadContinuityHistory(userKey, limit) {
 // Resolve the intention carried in from a previous day. The in-process map is
 // authoritative within a container lifetime; the durable store is the fallback
 // that survives a restart once Supabase is configured.
+// What the person wrote today. The Vessel's reading request carries no
+// intention field, and resolveCarriedIntention deliberately excludes today, so
+// a line written into the composer this morning never reached this morning's
+// reading: only the next day's, as yesterday's thread. This reads today's line
+// back from the in-memory map first, then from the durable store. A row counts
+// as today's when its date matches the reading date, or when it was written
+// in the last eight hours, which covers a client and server that disagree
+// about the calendar date across a timezone boundary.
+async function resolveTodaysIntention(userKey, dsIso) {
+  if (!userKey) return null;
+  const today = String(dsIso || '').slice(0, 10);
+  try {
+    if (typeof v19_intentions !== 'undefined' && v19_intentions.get) {
+      const m = v19_intentions.get(userKey);
+      if (m && m[today]) return String(m[today]).slice(0, 500);
+    }
+    const rows = await memoryStore.getRecentSummaries(userKey, 12);
+    if (!rows || !rows.length) return null;
+    const cutoff = Date.now() - 8 * 3600 * 1000;
+    const todays = rows.filter((r) => r && r.insight
+      && Array.isArray(r.themes)
+      && r.themes.some((t) => String(t).toLowerCase() === 'intention')
+      && (String(r.date || '').slice(0, 10) === today || Number(r.at) >= cutoff));
+    if (!todays.length) return null;
+    return String(todays[todays.length - 1].insight).slice(0, 500);
+  } catch (e) {
+    console.warn('[resolveTodaysIntention]', e && e.message);
+    return null;
+  }
+}
+
 async function resolveCarriedIntention(userKey, dsIso, inMemoryValue) {
   if (inMemoryValue) return inMemoryValue;
   if (!userKey) return null;

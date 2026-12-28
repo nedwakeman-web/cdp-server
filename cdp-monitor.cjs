@@ -11,7 +11,7 @@
  *
  * Exit 0 clean, 1 anomalies, 2 could not run.
  *
- * Usage:  node cdp-monitor.cjs [--verbose] [--skip-reading]
+ * Usage:  node cdp-monitor.cjs [--verbose] [--skip-reading] [--loop]
  */
 
 'use strict';
@@ -256,6 +256,71 @@ function checkReadingInvariants(s) {
 }
 
 // ---------------------------------------------------------------------
+// D2. The loop, end to end, exactly as the Vessel drives it.
+//
+// Four separate breaks hid here in December 2026: the composer sent no user
+// key, so nothing was saved; today's line was excluded from today's reading;
+// the reading warmed at mount predated the line; and the navigation section
+// was composed but never projected to the client. Every component test
+// passed. Only a test shaped like the real client would have caught them.
+//
+// Runs on Mondays, or with --loop, because it composes a full reading.
+// ---------------------------------------------------------------------
+function checkLoop() {
+  const key = 'monitor-loop-' + Date.now();
+  const hdr = ['-H', 'x-cdp-anon-id: ' + key];
+  const call = (method, url, body, timeout) => {
+    const args = ['-sS', '-m', String(timeout || 90), '-X', method].concat(hdr);
+    let tmp = null;
+    if (body) {
+      tmp = path.join(os.tmpdir(), 'cdpmon-loop-' + Date.now() + '.json');
+      fs.writeFileSync(tmp, JSON.stringify(body));
+      args.push('-H', 'content-type: application/json', '--data-binary', '@' + tmp);
+    }
+    if (fs.existsSync(CA)) args.push('--cacert', CA);
+    args.push(url);
+    try { return json(execFileSync('curl', args, { maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' })); }
+    catch (e) { return null; }
+    finally { if (tmp) { try { fs.unlinkSync(tmp); } catch (_e) {} } }
+  };
+  // 1. the composer, as compose.ts sends it: a line and the key, nothing else
+  const reply = call('POST', API + '/api/compass/reply',
+    { intention: 'I cannot get started on the report and I am dreading the review on Thursday',
+      voice: 'everyday', name: 'Monitor', context: { date_str: iso(new Date()) } }, 90);
+  if (!reply || !reply.ok) { fail('loop', 'the composer endpoint did not answer', JSON.stringify(reply).slice(0, 120)); return; }
+  // 2. the reading, as reading.ts sends it: no intention field at all
+  const started = call('POST', API + '/api/reading/start',
+    { tier: 'oracle', date: iso(new Date()),
+      profile: { dob: '1958-06-15', birthTime: '16:23', name: 'Monitor', readingLang: 'everyday' } }, 60);
+  if (!started || !started.jobId) { fail('loop', 'could not start the reading', ''); return; }
+  let done = null;
+  for (let i = 0; i < 16; i++) {
+    execFileSync('sleep', ['10']);
+    const s = call('GET', API + '/api/reading/status/' + started.jobId, null, 25);
+    if (s && s.status === 'complete') { done = s; break; }
+    if (s && s.status === 'error') { fail('loop', 'the reading errored', String(s.error).slice(0, 120)); return; }
+  }
+  if (!done) { fail('loop', 'the reading did not complete in 160 seconds', ''); return; }
+  const nav = done.result && done.result.reading && done.result.reading.navigation;
+  const text = nav ? String(nav.everyday || nav.body || '') : '';
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (!nav || words < 40) {
+    fail('loop', "a line written today did not reach today's reading",
+         'the composer line was sent with a user key, then a reading was requested the way the Vessel requests it, and the navigation section came back ' +
+         (nav ? 'with ' + words + ' words' : 'absent') +
+         '. Check the key on the composer request, resolveTodaysIntention, and the projection of sm.navigation.');
+    return;
+  }
+  if (!/report|review|Thursday/i.test(text)) {
+    fail('loop', 'the navigation section does not speak to what was written', text.slice(0, 140));
+    return;
+  }
+  const cites = Array.isArray(nav.citations) ? nav.citations.length : 0;
+  if (!cites) fail('loop', 'the navigation section carried no references', '');
+  ok('the loop', 'a written line reached the reading: ' + words + ' words, ' + cites + ' references');
+}
+
+// ---------------------------------------------------------------------
 // E. Repositories and build environment
 // ---------------------------------------------------------------------
 function checkRepos() {
@@ -285,6 +350,10 @@ function checkRepos() {
            'Sign in will report that the backend is not connected. A bundle built outside Netlify does not inherit its build variables.');
     } else ok(v + ' present', '');
   }
+  if (!/What this asks of you/.test(bundle)) {
+    fail('surfaces', 'the app bundle cannot render the navigation section',
+         'the server composes it and the client has no card for it, so it is paid for and never shown.');
+  } else ok('navigation card present in the client', '');
   if (/sb_secret/.test(bundle)) {
     fail('security', 'a Supabase SECRET key appears in the browser bundle',
          'Rotate it in Supabase immediately. Only the anon key belongs in a frontend.');
@@ -361,6 +430,8 @@ function report() {
       const s = checkPersonalLayer();
       if (s) checkReadingInvariants(s);
     }
+    const loopDay = new Date().getUTCDay() === 1;
+    if (process.argv.includes('--loop') || (loopDay && !SKIP_READING)) checkLoop();
   }
   checkRepos();
   checkExpiry();
