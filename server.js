@@ -5,6 +5,57 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const app = express();
+
+// ── Rate limiting for model-calling and write routes ──────────────────────
+// In-memory, per client address. Railway sets x-forwarded-for, and the first
+// address in that list is the client. Limits are per window, reset on expiry.
+const _rlStore = new Map();
+function rateLimit(name, max, windowMs) {
+  return function (req, res, next) {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const ip = fwd || (req.socket && req.socket.remoteAddress) || 'unknown';
+    const k = name + ':' + ip;
+    const now = Date.now();
+    let e = _rlStore.get(k);
+    if (!e || now - e.t > windowMs) { e = { n: 0, t: now }; }
+    e.n += 1;
+    _rlStore.set(k, e);
+    if (e.n > max) {
+      res.set('Retry-After', String(Math.ceil(windowMs / 1000)));
+      return res.status(429).json({ error: 'Too many requests. Please wait a few minutes and try again.' });
+    }
+    return next();
+  };
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, e] of _rlStore) { if (now - e.t > 60 * 60 * 1000) _rlStore.delete(k); }
+}, 10 * 60 * 1000).unref();
+const RL_AI = rateLimit('ai', 30, 10 * 60 * 1000);
+const RL_READING = rateLimit('reading', 12, 10 * 60 * 1000);
+const RL_WRITE = rateLimit('write', 60, 10 * 60 * 1000);
+const RL_BETA = rateLimit('beta', 8, 60 * 60 * 1000);
+
+// ── Durable key-value store for small per-person records ──────────────────
+// Table cdp_kv (see SQL_cdp_kv.sql). Used for streaks, held intentions and
+// beta invitations. Writes go to the in-memory map first (so reads are fast)
+// and are persisted in the background; the map is restored at boot.
+function kvPersist(ns, k, v) {
+  const c = memoryStore.getClient();
+  if (!c) return;
+  Promise.resolve()
+    .then(() => c.from('cdp_kv').upsert({ ns: ns, k: String(k), v: v, updated_at: new Date().toISOString() }, { onConflict: 'ns,k' }))
+    .then((r) => { if (r && r.error) console.error('[kv persist]', ns, r.error.message); })
+    .catch((e) => console.error('[kv persist]', ns, e && e.message ? e.message : e));
+}
+async function kvLoad(ns) {
+  const c = memoryStore.getClient();
+  if (!c) return [];
+  const r = await c.from('cdp_kv').select('k,v').eq('ns', ns);
+  if (r.error) { console.error('[kv load]', ns, r.error.message); return []; }
+  return r.data || [];
+}
+
 const bestDay = require('./best-day');
 const threeVoice = require('./oracle-three-voice-prompt');
 const { THREE_VOICE_INSTRUCTION, THREE_VOICE_SCHEMA, validateThreeVoiceReading, renderSectionThreeVoice, scrubHouseStyle } = threeVoice;
@@ -2134,7 +2185,7 @@ function isJobStillValid(jobId) {
 }
 
 // ── START BACKGROUND READING ──
-app.post('/api/reading/start', async (req, res) => {
+app.post('/api/reading/start', RL_READING, async (req, res) => {
   let profile = normaliseProfileFields(req.body.profile);
   const {date, tier, user_id, recentHistory, threads} = req.body;
   const ds = date || new Date().toISOString().slice(0, 10);
@@ -2636,7 +2687,7 @@ app.get('/api/reading/status/:jobId', (req, res) => {
 });
 
 // ── LEGACY SYNC READING ──
-app.post('/api/reading', async (req, res) => {
+app.post('/api/reading', RL_READING, async (req, res) => {
   const {date, profile, tier, recentHistory} = req.body;
   const ds = date || new Date().toISOString().slice(0, 10);
   const tStart = Date.now();
@@ -2921,7 +2972,7 @@ function askScrub(text) {
     .replace(/[ \t]{2,}/g, ' ');
 }
 
-app.post('/api/ask', async (req, res) => {
+app.post('/api/ask', RL_AI, async (req, res) => {
   const {question, context, profile, readingData, systemPrompt} = req.body;
   if (!question) return res.status(400).json({error: 'No question'});
   try {
@@ -2938,7 +2989,7 @@ app.post('/api/ask', async (req, res) => {
     const focusCtx = p.focus ? `Current focus: ${p.focus}.` : '';
 
     // Use frontend-provided systemPrompt if available, else default
-    const sys = systemPrompt || `You are the Oracle at Cosmic Daily Planner, the same voice that wrote today's full reading. A reader is asking a follow-up or deeper question.
+    const sys = `You are the Oracle at Cosmic Daily Planner, the same voice that wrote today's full reading. A reader is asking a follow-up or deeper question.
 
 YOUR VOICE: The best Jungian analyst meets the Swiss Ephemeris. Precise. Personal. Grounded. Emotionally intelligent.
 
@@ -2994,7 +3045,7 @@ RULES:
 // facts (which lens or framework lands) are deliberately kept out: that is how
 // they read, not what is emerging, and must never be the subject. Observation
 // only. It names the absence of a through-line as readily as the presence of one.
-app.post('/api/patterns', async (req, res) => {
+app.post('/api/patterns', RL_AI, async (req, res) => {
   try {
     const { lens, facts, items, readings, prevObservation } = req.body || {};
     const safeItems = Array.isArray(items)
@@ -3514,7 +3565,7 @@ function getSynastryAspects(planetsA, planetsB) {
 }
 
 // ── COMPATIBILITY ENDPOINT ──
-app.post('/api/compatibility', async (req, res) => {
+app.post('/api/compatibility', RL_AI, async (req, res) => {
   const { personA, personB, topic, customContext } = req.body;
   if (!personA || !personB) return res.status(400).json({ error: 'Both people required' });
 
@@ -3984,7 +4035,7 @@ app.get('/api/debug/:jobId', (req, res) => {
 });
 
 // ── QUICK READ, fast Haiku reading ──
-app.post('/api/quickread', async (req, res) => {
+app.post('/api/quickread', RL_AI, async (req, res) => {
   const {date, profile} = req.body;
   const ds = date || new Date().toISOString().slice(0,10);
   const p = normaliseProfileFields(profile) || {};
@@ -4081,7 +4132,7 @@ app.get('/the-thinking', (req, res) => {
 // Catch-all → landing page (index.html)
 // Must come AFTER all API routes
 // ── FEEDBACK endpoint ────────────────────────────────────────────────────
-app.post('/api/feedback', async (req, res) => {
+app.post('/api/feedback', RL_WRITE, async (req, res) => {
   const { text, user, date, tier, readingSynthesis, rating } = req.body;
   if (!text) return res.status(400).json({error: 'No feedback text'});
   console.log('\n=== CDP FEEDBACK ===');
@@ -4434,6 +4485,7 @@ app.post('/api/invitations', (req, res) => {
       expires_at: expiresAt,
     };
     v18_invitations.set(token, record);
+    kvPersist('invitation', token, record);
 
     const origin = req.get('origin') || req.get('referer') || '';
     const baseUrl = origin
@@ -4502,6 +4554,7 @@ app.post('/api/invitations/:token/redeem', (req, res) => {
     record.status = 'redeemed';
     record.redeemed_at = new Date().toISOString();
     v18_invitations.set(token, record);
+    kvPersist('invitation', token, record);
 
     console.log(`[v18 invitation_birth_data_complete] token=${token.slice(0,12)}... time_known=${!!invitee_profile.birthTime}`);
     return res.json({ ok: true });
@@ -4512,6 +4565,48 @@ app.post('/api/invitations/:token/redeem', (req, res) => {
 });
 
 // POST /api/crisis-event, server-side log only; never blocks the user
+// ── Beta applications ─────────────────────────────────────────────────────
+// Both join forms (production and alpha) post here. Stored durably in
+// beta_applications, keyed by email, so a resubmission updates the same row.
+app.post('/api/beta/apply', RL_BETA, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const str = (v, n) => (v == null ? null : String(v).trim().slice(0, n)) || null;
+    const list = (v) => {
+      const arr = Array.isArray(v) ? v : (v == null || v === '' ? [] : [v]);
+      const clean = arr.map((x) => String(x).trim().slice(0, 60)).filter(Boolean).slice(0, 12);
+      return clean.length ? clean : null;
+    };
+    const name = str(b.name, 80);
+    const email = str(b.email, 200);
+    const agreed = b.agreement === true || b.agreement === 'agreed' || b.agree === true || b.agree === 'on' || b.agree === 'true';
+    if (!name) return res.status(400).json({ error: 'Please add the name you would like to be addressed by.' });
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+    if (!agreed) return res.status(400).json({ error: 'Please confirm you agree to the Beta Participation Agreement.' });
+    const row = {
+      email: email.toLowerCase(),
+      name,
+      roles: list(b.roles || b.segment),
+      experience: str(b.experience, 40),
+      science_influence: str(b.science_lens || b.science, 40),
+      help_shape: str(b.contribute || b.help_shape, 40),
+      motivation: str(b.why || b.motivation, 1000),
+      source: str(b.source || 'beta_form', 40),
+      invite_status: 'applied',
+      updated_at: new Date().toISOString(),
+    };
+    const client = memoryStore.getClient();
+    if (!client) return res.status(503).json({ error: 'We could not save your application just now. Please try again in a few minutes.' });
+    const up = await client.from('beta_applications').upsert(row, { onConflict: 'email' });
+    if (up.error) throw up.error;
+    console.log('[beta/apply] stored application');
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error('[beta/apply exception]', e && e.message ? e.message : e);
+    return res.status(503).json({ error: 'We could not save your application just now. Please try again in a few minutes.' });
+  }
+});
+
 app.post('/api/crisis-event', async (req, res) => {
   try {
     const { category, tier, surface, mode } = req.body || {};
@@ -4973,6 +5068,7 @@ app.post('/api/compass/intention', (req, res) => {
     const today = v19_dayString(new Date(), tz);
     if (!v19_intentions.has(userId)) v19_intentions.set(userId, {});
     v19_intentions.get(userId)[today] = intention.trim();
+    kvPersist('intentions', userId, v19_intentions.get(userId));
 
     console.log(`[v19 intention_saved] user=${userId.slice(0,8)} chars=${intention.length}`);
     res.json({ ok: true, date: today });
@@ -5011,7 +5107,7 @@ let referencesClause;
 try { ({ referencesClause } = require('./lib/reply-references')); }
 catch (_e) { referencesClause = function () { return ''; }; }
 
-app.post('/api/compass/reply', async (req, res) => {
+app.post('/api/compass/reply', RL_AI, async (req, res) => {
   try {
     const { intention, voice, name, context } = req.body || {};
 
@@ -5044,6 +5140,7 @@ app.post('/api/compass/reply', async (req, res) => {
         const _text = cleanIntention.slice(0, 240);
         if (!v19_intentions.has(_ik)) v19_intentions.set(_ik, {});
         v19_intentions.get(_ik)[_day] = _text;
+        kvPersist('intentions', _ik, v19_intentions.get(_ik));
         Promise.resolve()
           .then(() => memoryStore.storeSummary(_ik, {
             at: Date.now(), date: _day, tier: null,
@@ -5236,7 +5333,7 @@ Plain language, real wisdom, no decoration.`;
 //     universal_year, kin, moon, is_gap, is_black_moon, is_shiva_moon,
 //     is_master_day, deadline }, last: { text, summary, broughtIn[] } | null }
 // Response: { ok, greeting, voice, cold }
-app.post('/api/greeting', async (req, res) => {
+app.post('/api/greeting', RL_AI, async (req, res) => {
   try {
     const { name, voice } = req.body || {};
     const validVoices = ['tradition', 'science', 'everyday'];
@@ -5658,7 +5755,7 @@ function cdpFallbackDrawer(chip, voice, coords) {
   return (F[chip] && F[chip][voice]) || F.time.tradition;
 }
 
-app.post('/api/compass/coordinate-drawer', async (req, res) => {
+app.post('/api/compass/coordinate-drawer', RL_AI, async (req, res) => {
   const t0 = Date.now();
   try {
     const body = req.body || {};
@@ -5828,6 +5925,7 @@ app.post('/api/streak/visit', (req, res) => {
         history: [today], status: 'active',
       };
       v19_streaks.set(userId, record);
+      kvPersist('streak', userId, record);
       console.log(`[v19 streak_first_visit] user=${userId.slice(0,8)}`);
       return res.json({ ok: true, current: 1, longest: 1, status: 'active', delta: 'started' });
     }
@@ -5866,6 +5964,7 @@ app.post('/api/streak/visit', (req, res) => {
     record.history = record.history.filter(d => d >= cutoff);
 
     v19_streaks.set(userId, record);
+    kvPersist('streak', userId, record);
 
     console.log(`[v19 streak_visit] user=${userId.slice(0,8)} current=${record.current} delta=${delta}`);
     res.json({
@@ -5886,7 +5985,7 @@ app.post('/api/streak/visit', (req, res) => {
 // builds the surface that uses these summaries to make readings feel
 // continuous. Schema deliberately small: timestamp, themes, key
 // insight (one sentence), user_state. Total target: 180-220 words.
-app.post('/api/memory/summary', async (req, res) => {
+app.post('/api/memory/summary', RL_WRITE, async (req, res) => {
   try {
     const userId = v19_userKey(req);
     const { themes, insight, user_state, source_reading_id, tier, date } = req.body || {};
@@ -6250,7 +6349,7 @@ app.post('/api/v19/__test_backdate', (req, res) => {
 });
 
 
-console.log('[v19] Endpoints attached: compass, streak, memory, email-capture (durable when Supabase is configured), sw, metrics, A/B, notif (other routes FALLBACK MODE: in-memory storage)');
+console.log('[v19] Endpoints attached: compass, streak, memory, email-capture, sw, metrics. Durable: streaks, intentions, invitations, emails, metrics buffers, beta applications. A/B and notifications have no routes.');
 
 // ── v21 PATCH: Kin anchor diagnostic routes ───────────────────────────
 // Adds /api/kin/diagnose and /api/kin/known-tests. Read-only. Does not change
@@ -6283,6 +6382,32 @@ app.get('*', (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
+// Restore durable per-person records once the store client is ready.
+setTimeout(async () => {
+  try {
+    for (const r of await kvLoad('streak')) v19_streaks.set(r.k, r.v);
+    for (const r of await kvLoad('intentions')) v19_intentions.set(r.k, r.v);
+    for (const r of await kvLoad('invitation')) v18_invitations.set(r.k, r.v);
+    for (const r of await kvLoad('metrics')) {
+      if (r.k === 'buffers' && r.v) {
+        v19_metrics.contextBuilds = r.v.contextBuilds || [];
+        v19_metrics.summaryStores = r.v.summaryStores || [];
+        v19_metrics.readingPrompts = r.v.readingPrompts || [];
+      }
+    }
+    console.log('[kv load] streaks, intentions and invitations restored');
+  } catch (e) { console.error('[kv load]', e && e.message ? e.message : e); }
+}, 1500);
+
+// Operational metrics buffers are flushed every five minutes and restored at boot.
+setInterval(() => {
+  kvPersist('metrics', 'buffers', {
+    contextBuilds: v19_metrics.contextBuilds,
+    summaryStores: v19_metrics.summaryStores,
+    readingPrompts: v19_metrics.readingPrompts,
+  });
+}, 5 * 60 * 1000).unref();
+
 app.listen(PORT, () => {
   console.log(`CDP v9, port ${PORT}`);
   console.log(`API key: ${process.env.ANTHROPIC_API_KEY ? 'present ✓' : 'MISSING ✗, readings will fail'}`);
