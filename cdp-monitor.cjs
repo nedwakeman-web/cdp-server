@@ -254,6 +254,8 @@ function checkReadingInvariants(s) {
   for (const [re, what] of BAD) {
     if (re.test(blob)) fail('composition', what, String(blob.match(re)));
   }
+  const missing = (res.reading && res.reading.missingSections) || [];
+  if (missing.length) fail('composition', 'sections dropped from the reading', missing.join(', '));
   const cu = (res.reading && res.reading.citationUnion) || [];
   if (!cu.length) fail('citations', 'the reading carried no references', 'citationUnion was empty');
   else ok('citations', cu.length + ' references attached');

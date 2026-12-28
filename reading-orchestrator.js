@@ -849,11 +849,14 @@ async function composeSection({ sectionSpec, sharedContext, bibliography,
       sectionId: sectionSpec.id,
       title: sectionSpec.title,
       ok: false,
+      failed: true,
       error: lastErr ? lastErr.message : 'unknown',
       headline: sectionSpec.title,
-      tradition_text: '<p>This section could not be composed this pass. Please retry the reading.</p>',
-      science_text: '<p>This section could not be composed this pass. Please retry the reading.</p>',
-      everyday_text: '<p>This section could not be composed this pass. Please retry the reading.</p>',
+      // No placeholder text: a failed section is dropped from the reading
+      // and listed in missingSections, so the user never reads an error.
+      tradition_text: '',
+      science_text: '',
+      everyday_text: '',
       citations: [],
       timingMs: Date.now() - t0
     };
@@ -932,8 +935,11 @@ async function composeReading({ tier, sharedContext, bibliography, callAPIFn,
   await Promise.all(workers);
 
   // Assemble reading payload in plan order
+  const planned = plan.map(s => results.get(s.id)).filter(Boolean);
   const reading = {
-    sections: plan.map(s => results.get(s.id)).filter(Boolean),
+    sections: planned.filter(r => !r.failed),
+    missingSections: planned.filter(r => r.failed).map(r => r.sectionId),
+    complete: planned.every(r => !r.failed),
     sectionMap: {},
     citationUnion: [],
     timings: {}
