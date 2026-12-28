@@ -172,7 +172,7 @@ async function getRecentSummaries(userKey, limit) {
   }
 }
 
-return { getRecentSummaries, storeSummary, isDurable };
+return { getRecentSummaries, storeSummary, isDurable, getClient: () => client };
 })();
 
 // ══════════════════════════════════════════════════════════════════
@@ -4098,7 +4098,7 @@ app.post('/api/feedback', async (req, res) => {
   // deploy and can be read back per person.
   let durable = false;
   try {
-    const key = String(user || (req.headers && req.headers['x-cdp-user']) || 'anonymous');
+    const key = String(user || (req.headers && req.headers['x-cdp-user']) || '');
     const stored = await memoryStore.storeSummary(key, {
       at: Date.now(),
       date: String(date || new Date().toISOString()).slice(0, 10),
@@ -4130,7 +4130,7 @@ app.post('/api/analytics', async (req, res) => {
                 'feedback_opened', 'returned'];
   if (event && KEEP.indexOf(String(event)) !== -1) {
     try {
-      const key = String(session_id || (req.headers && req.headers['x-cdp-user']) || 'anonymous');
+      const key = String(session_id || (req.headers && req.headers['x-cdp-user']) || '');
       await memoryStore.storeSummary(key, {
         at: Date.now(),
         date: new Date().toISOString().slice(0, 10),
@@ -4512,14 +4512,30 @@ app.post('/api/invitations/:token/redeem', (req, res) => {
 });
 
 // POST /api/crisis-event, server-side log only; never blocks the user
-app.post('/api/crisis-event', (req, res) => {
+app.post('/api/crisis-event', async (req, res) => {
   try {
-    const { user_id, category, tier, surface, mode, text_length } = req.body || {};
+    const { category, tier, surface, mode } = req.body || {};
     if (!category || !tier || !mode) return res.status(400).json({ error: 'category, tier, mode required' });
-    console.warn(`[v18 crisis_detected] cat=${category} tier=${tier} surface=${surface} mode=${mode} len=${text_length||0} user=${user_id||'anon'}`);
-    return res.json({ ok: true });
+    // Aggregate only: one counter per day, category, tier, surface and mode.
+    // No user id, no text and no length are kept, as the privacy page promises.
+    const row = {
+      day: new Date().toISOString().slice(0, 10),
+      category: String(category).slice(0, 40),
+      tier: String(tier).slice(0, 20),
+      surface: String(surface || '').slice(0, 40),
+      mode: String(mode).slice(0, 20),
+    };
+    console.warn('[v18 crisis_detected] cat=' + row.category + ' tier=' + row.tier + ' mode=' + row.mode);
+    const client = memoryStore.getClient();
+    if (!client) return res.json({ ok: true, durable: false });
+    const cur = await client.from('crisis_signal_daily').select('n').match(row).maybeSingle();
+    if (cur.error) throw cur.error;
+    const n = ((cur.data && cur.data.n) || 0) + 1;
+    const up = await client.from('crisis_signal_daily').upsert(Object.assign({}, row, { n: n }), { onConflict: 'day,category,tier,surface,mode' });
+    if (up.error) throw up.error;
+    return res.json({ ok: true, durable: true });
   } catch (e) {
-    console.error('[POST /api/crisis-event exception]', e);
+    console.error('[POST /api/crisis-event exception]', e && e.message ? e.message : e);
     return res.status(200).json({ ok: false });
   }
 });
@@ -4560,6 +4576,22 @@ const v19_intentions = new Map();   // userId -> { date -> intentionText }
 // summary reads and writes go through memoryStore so they persist across
 // Railway restarts when SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set.
 const v19_emails = new Map();       // userId -> { email, timezone, capturedAt }
+
+// Durable email capture: Supabase table email_captures when configured,
+// with the Map kept as a read cache. Loaded once at boot so synchronous
+// timezone lookups keep working.
+async function v19_loadEmails() {
+  const client = memoryStore.getClient();
+  if (!client) return;
+  const { data, error } = await client.from('email_captures')
+    .select('user_key,email,timezone,captured_at');
+  if (error) { console.error('[v19 email load]', error.message); return; }
+  for (const r of data || []) {
+    v19_emails.set(r.user_key, { email: r.email, timezone: r.timezone, capturedAt: r.captured_at });
+  }
+  console.log('[v19 email load] ' + (data || []).length + ' captured emails loaded');
+}
+v19_loadEmails().catch(e => console.error('[v19 email load exception]', e.message));
 const v19_compassCache = new Map(); // userId+date -> compass context
 
 // Day 13: cost-audit metrics. Bounded ring buffer of recent context
@@ -6091,14 +6123,34 @@ app.post('/api/email/capture', (req, res) => {
       return res.status(400).json({ error: 'timezone required (e.g. Europe/London)' });
     }
 
-    v19_emails.set(userId, {
+    const rec = {
       email: email.toLowerCase().trim(),
       timezone: timezone.trim(),
       capturedAt: new Date().toISOString(),
-    });
+    };
 
-    console.log(`[v19 email_captured] user=${userId.slice(0,8)} tz=${timezone}`);
-    res.json({ ok: true });
+    const persist = async () => {
+      const client = memoryStore.getClient();
+      if (!client) return true; // fallback mode: cache only
+      const { error } = await client.from('email_captures').upsert({
+        user_key: userId,
+        email: rec.email,
+        timezone: rec.timezone,
+        captured_at: rec.capturedAt,
+      }, { onConflict: 'user_key' });
+      if (error) throw new Error(error.message);
+      return true;
+    };
+
+    persist().then(() => {
+      v19_emails.set(userId, rec);
+      const durable = !!memoryStore.getClient();
+      console.log(`[v19 email_captured] user=${userId.slice(0,8)} tz=${timezone} durable=${durable}`);
+      res.json({ ok: true, durable });
+    }).catch(e => {
+      console.error('[POST /api/email/capture persist]', e.message);
+      res.status(503).json({ error: 'could not save, please try again' });
+    });
   } catch (e) {
     console.error('[POST /api/email/capture exception]', e);
     res.status(500).json({ error: 'email capture failed' });
@@ -6198,7 +6250,7 @@ app.post('/api/v19/__test_backdate', (req, res) => {
 });
 
 
-console.log('[v19] Endpoints attached: compass, streak, memory, email-capture, sw, metrics, A/B, notif (FALLBACK MODE: in-memory storage)');
+console.log('[v19] Endpoints attached: compass, streak, memory, email-capture (durable when Supabase is configured), sw, metrics, A/B, notif (other routes FALLBACK MODE: in-memory storage)');
 
 // ── v21 PATCH: Kin anchor diagnostic routes ───────────────────────────
 // Adds /api/kin/diagnose and /api/kin/known-tests. Read-only. Does not change
