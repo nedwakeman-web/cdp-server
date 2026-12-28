@@ -1,0 +1,24 @@
+{
+  "question": "I am weighing a decision. Given today\u2019s coordinates, is today a day to act, or to wait, and why.",
+  "profile": {
+    "name": "Jordan Reyes",
+    "birthDate": "1980-11-02",
+    "birthTime": "21:45",
+    "birthPlace": "Madrid",
+    "context": "Night shifts this winter",
+    "roles": "Nurse",
+    "keyPeople": "Alex, partner",
+    "relationship": "Partner"
+  },
+  "lens": "everyday",
+  "date": "2026-12-28",
+  "shown": {
+    "lifePath": "22 (master)",
+    "personalYear": "5",
+    "birthKin": "Kin 178 Solar White Mirror",
+    "sun": "Scorpio",
+    "natalMoon": "Waning Crescent",
+    "personalMonth": "8",
+    "personalDay": "9"
+  }
+}

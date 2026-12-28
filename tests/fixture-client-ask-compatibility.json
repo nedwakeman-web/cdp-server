@@ -1,0 +1,65 @@
+{
+  "question": "Compare Alex Morgan and Jordan Reyes as two lives, not only two charts. Consider their roles, what is live for each, their current intentions, and the people around them, and say what their pairing asks of them.",
+  "profile": {
+    "name": "Alex Morgan",
+    "birthDate": "1975-03-14",
+    "birthTime": "09:20",
+    "birthPlace": "Leeds, United Kingdom",
+    "birthTimezone": "Europe/London",
+    "location": "York",
+    "context": "Rebuilding after a move",
+    "roles": "Teacher, parent",
+    "projects": "Garden studio",
+    "currentIntentions": "Finish the garden studio by spring",
+    "keyPeople": "Jordan, partner"
+  },
+  "lens": "everyday",
+  "date": "2026-12-28",
+  "shown": {
+    "lifePath": "3",
+    "personalYear": "9",
+    "birthKin": "Kin 200 Overtone Yellow Sun",
+    "sun": "Pisces",
+    "natalMoon": "New Moon",
+    "personalMonth": "3",
+    "personalDay": "4"
+  },
+  "people": [
+    {
+      "name": "Alex Morgan",
+      "birthDate": "1975-03-14",
+      "birthTime": "09:20",
+      "birthPlace": "Leeds, United Kingdom",
+      "birthTimezone": "Europe/London",
+      "context": "Rebuilding after a move",
+      "roles": "Teacher, parent",
+      "projects": "Garden studio",
+      "currentIntentions": "Finish the garden studio by spring",
+      "keyPeople": "Jordan, partner",
+      "shown": {
+        "lifePath": "3",
+        "personalYear": "9",
+        "birthKin": "Kin 200 Overtone Yellow Sun",
+        "sun": "Pisces",
+        "natalMoon": "New Moon"
+      }
+    },
+    {
+      "name": "Jordan Reyes",
+      "birthDate": "1980-11-02",
+      "birthTime": "21:45",
+      "birthPlace": "Madrid",
+      "relationship": "Partner",
+      "context": "Night shifts this winter",
+      "roles": "Nurse",
+      "keyPeople": "Alex, partner",
+      "shown": {
+        "lifePath": "22 (master)",
+        "personalYear": "5",
+        "birthKin": "Kin 178 Solar White Mirror",
+        "sun": "Scorpio",
+        "natalMoon": "Waning Crescent"
+      }
+    }
+  ]
+}
